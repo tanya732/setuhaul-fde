@@ -1,0 +1,174 @@
+SetuHaul failure scenarios
+
+These are scenarios to design and test. The current prototype can return
+NO_FEASIBLE_SLOT, but it does not persist an operations handoff or simulate
+several days of capacity. The supplied snapshot has slots for a single day.
+
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| ID | Failure scenario            | Action to take                                  | Current prototype             |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 01 | Road blocked by a flood,    | A closure prevents multiple trucks from         | Gap. No shared incident or    |
+|    | landslide, or other natural | reaching the facility and there is no credible  | rebooking pause.              |
+|    | calamity                    | reopening time. Record the shared incident and  |                               |
+|    |                             | affected shipments. Pause automatic rebooking   |                               |
+|    |                             | until dispatch supplies a reliable arrival      |                               |
+|    |                             | window. Dispatch owns route and driver-safety   |                               |
+|    |                             | decisions.                                      |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 02 | Strike or regional shutdown | Trucks cannot reach the warehouse, or the       | Partial. Dock restrictions    |
+|    | disrupts both travel and    | warehouse has no staff to unload them. Record   | are checked during search. No |
+|    | unloading                   | road and facility restrictions independently. A | linked disruption.            |
+|    |                             | route reopening alone does not restore          |                               |
+|    |                             | receiving capacity.                             |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 03 | Today is lost and the next  | Festival demand or backlog fills every          | Partial. Can return no        |
+|    | several days are fully      | compatible window. Search only published        | feasible slot. Snapshot       |
+|    | booked                      | capacity through the shipment's latest          | covers one day.               |
+|    |                             | acceptable unload completion time. If no window |                               |
+|    |                             | fits, open an operations case. Keep existing    |                               |
+|    |                             | bookings until they are explicitly changed or   |                               |
+|    |                             | replaced.                                       |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 04 | Future schedules are        | No published windows exist beyond today, or the | Gap. No distinction between   |
+|    | missing or stale            | scheduler feed is out of date. Mark capacity as | full and unpublished.         |
+|    |                             | unknown and ask the warehouse to verify. Report |                               |
+|    |                             | "fully booked" only when a reliable schedule    |                               |
+|    |                             | supports that conclusion.                       |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 05 | Perishable food will spoil  | A later slot exists, but unloading would finish | Partial. Checks refrigerated  |
+|    | before the first open       | after the validated product or shipment         | dock compatibility. No        |
+|    | window                      | deadline. Reject that option and escalate       | spoilage deadline.            |
+|    |                             | before the deadline. Operations and the         |                               |
+|    |                             | responsible quality team can evaluate           |                               |
+|    |                             | authorized cold storage, an alternate receiver, |                               |
+|    |                             | or approved extra capacity.                     |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 06 | Refrigeration failure or    | A reefer loses power, a sensor reports an       | Gap. No temperature           |
+|    | missing temperature         | excursion, or temperature records are missing.  | monitoring or quality         |
+|    | evidence                    | Escalate immediately to operations and quality. | handoff.                      |
+|    |                             | Preserve the available temperature history.     |                               |
+|    |                             | Quality owns cargo acceptance, quarantine, or   |                               |
+|    |                             | disposal decisions.                             |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 07 | Emergency medicine has a    | The first feasible standard slot is too late    | Gap. No verified              |
+|    | hard delivery deadline      | for the receiving team's verified deadline.     | urgent-delivery deadline or   |
+|    |                             | Escalate immediately to dispatch and the        | routing to responders.        |
+|    |                             | authorized receiving and quality contacts.      |                               |
+|    |                             | Verify any alternate receiver and required      |                               |
+|    |                             | handling before committing capacity or          |                               |
+|    |                             | redirecting the truck.                          |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 08 | Medicine requires           | A dock is free but cannot support the required  | Partial. Checks dock type and |
+|    | controlled handling or      | temperature control, trained staff, equipment,  | refrigeration. No custody     |
+|    | custody                     | or custody process. Exclude it and escalate. A  | verification.                 |
+|    |                             | free general-purpose slot is still unusable for |                               |
+|    |                             | this shipment.                                  |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 09 | Multiple critical shipments | Food near expiry and urgent medicines both need | Partial. One hold wins. No    |
+|    | compete for one compatible  | the last receiving window. Apply a documented   | critical-load priority        |
+|    | slot                        | priority policy using verified deadlines and    | policy.                       |
+|    |                             | constraints. Send unresolved trade-offs to      |                               |
+|    |                             | authorized operations staff. Commit the slot    |                               |
+|    |                             | atomically so only one shipment gets it.        |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 10 | Dock or unloading resources | A dock breaks down, an unloading job overruns,  | Partial. Search checks dock   |
+|    | fail after a slot is        | or required labour or equipment becomes         | events. Confirmation lacks    |
+|    | offered or held             | unavailable. Recheck feasibility at hold and    | full revalidation.            |
+|    |                             | confirmation. If a confirmed booking is         |                               |
+|    |                             | affected, reopen the exception and notify the   |                               |
+|    |                             | driver and warehouse through an auditable       |                               |
+|    |                             | workflow.                                       |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 11 | A detour or new delay       | The revised ETA slips again, or reports from    | Partial. Search uses ETA on   |
+|    | invalidates an existing     | dispatch and the driver disagree. Record the    | file. No confirmation-time    |
+|    | offer                       | source and confidence. Withhold confirmation    | ETA recheck.                  |
+|    |                             | until arrival and unload completion fit the     |                               |
+|    |                             | window and constraints.                         |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 12 | A truck reaches the gate    | Gate-in confirms arrival, but congestion may    | Gap. Slot search does not     |
+|    | but the queue puts the load | push unloading past the deadline. Recalculate   | account for yard queues.      |
+|    | at risk                     | from the current queue and realistic unloading  |                               |
+|    |                             | duration. Escalate when the load cannot be      |                               |
+|    |                             | serviced in time.                               |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 13 | A proposed alternative      | A warehouse offers overtime, cold storage, or   | Gap. No alternate-site or     |
+|    | introduces a new constraint | another receiving site, but the truck may lack  | extra-capacity approval       |
+|    |                             | authorization, usable driving time, appropriate | workflow.                     |
+|    |                             | handling, or a verified receiving commitment.   |                               |
+|    |                             | Require approval and a fresh feasibility check  |                               |
+|    |                             | before promising the alternative.               |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 14 | Requests surge, repeat, or  | Many drivers retry while capacity changes.      | Partial. Booking has retry    |
+|    | time out during a shared    | Reuse request identifiers, deduplicate incident | handling. No incident or case |
+|    | disruption                  | and shipment cases, and check the booking       | deduplication.                |
+|    |                             | record after a timeout before reporting success |                               |
+|    |                             | or trying to book again.                        |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 15 | Notification or escalation  | A replacement booking or escalation is recorded | Gap. No durable handoff or    |
+|    | delivery fails              | but the driver or operator never receives the   | notification acknowledgment.  |
+|    |                             | message. Track delivery status and retry        |                               |
+|    |                             | through approved channels. Keep unacknowledged  |                               |
+|    |                             | urgent cases visible in the operations queue.   |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 16 | Shipment evidence is        | The driver has several shipments, the           | Partial. Driver can select a  |
+|    | incomplete or contradictory | destination conflicts with the transport        | shipment. No critical         |
+|    |                             | record, or a critical unload-by deadline is     | evidence verification.        |
+|    |                             | unavailable. Resolve the shipment identity and  |                               |
+|    |                             | verify safety-critical details with dispatch or |                               |
+|    |                             | the warehouse before promising a window.        |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 17 | Dock damage or unsafe       | Take the bay out of service. Recheck offers and | Partial. Search checks dock   |
+|    | equipment                   | holds, flag confirmed bookings, and offer a     | events. Confirmation lacks    |
+|    |                             | compatible bay if available. Reopen after       | full revalidation.            |
+|    |                             | warehouse clearance.                            |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 18 | Gate damaged or access      | Pause arrivals and alert dispatch and yard      | Gap. No gate closure or       |
+|    | blocked                     | staff. Use an alternate gate only after the     | alternate-gate workflow.      |
+|    |                             | facility verifies it can receive the vehicle    |                               |
+|    |                             | and load. Dispatch directs inbound trucks.      |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 19 | Distribution centre flooded | Suspend receiving and new bookings for the      | Gap. No facility-wide closure |
+|    |                             | affected site. Flag existing appointments and   | or bulk review.               |
+|    |                             | inbound trucks for review. Resume after         |                               |
+|    |                             | authorized clearance and verified capacity.     |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 20 | Power or backup power       | Verify gates, dock equipment and refrigeration. | Gap. No power or backup       |
+|    | failure                     | Remove affected capacity. Escalate              | capacity status.              |
+|    |                             | temperature-sensitive cargo immediately to      |                               |
+|    |                             | operations and quality.                         |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 21 | Fire, smoke, or evacuation  | Follow site emergency procedures and responder  | Gap. No emergency shutdown or |
+|    |                             | directions. Pause bookings and notify dispatch  | facility-wide alerts.         |
+|    |                             | and inbound drivers. Resume only after          |                               |
+|    |                             | authorized clearance and capacity checks.       |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 22 | Check-in or scheduling      | Treat live availability as unverified. Escalate | Gap. No outage mode or        |
+|    | system outage               | urgent loads for authorized manual handling.    | reconciliation.               |
+|    |                             | Reconcile manual bookings and arrivals before   |                               |
+|    |                             | automation resumes.                             |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+| 23 | Partial reopening and       | Publish verified capacity for reopened gates    | Gap. No phased reopening or   |
+|    | backlog                     | and docks. Revalidate affected appointments and | backlog coordination.         |
+|    |                             | prioritize urgent loads using verified          |                               |
+|    |                             | deadlines and handling requirements.            |                               |
++----+-----------------------------+-------------------------------------------------+-------------------------------+
+
+Minimum handoff record
+
+Create a durable case with a reference, incident and shipment IDs, affected
+appointments, cargo and handling requirements, verified deadlines, ETA source
+and confidence, schedule coverage, and reasons options were rejected. Record
+the assigned team, next update due, notification attempts, and final decision.
+Tell the driver the actual status and provide the case reference once it
+exists. Retain any original appointment status separately from the replacement.
+
+Priority scenarios to demonstrate
+
+- A shared closure affects several trucks and the next two days have no
+  compatible capacity. A perishable load reaches its deadline first.
+- An urgent medicine shipment has an apparent opening that fails its
+  handling requirements. The system escalates with a durable case reference.
+- The only suitable dock becomes unavailable after a hold. Confirmation
+  fails safely, and repeated requests produce one operations case.
+- Two critical loads compete for one valid window. Only one booking commits,
+  and the other shipment gets a clear status and an operations handoff.

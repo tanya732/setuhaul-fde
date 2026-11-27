@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetuHaul · API and agent architecture</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f4f7f9;
+  --surface: #fff;
+  --ink: #182a38;
+  --muted: #455969;
+  --line: #cbd7df;
+  --accent: #096583;
+  --highlight: #e7f3f7;
+  font: 16px/1.55 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); }
+nav { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--surface); }
+a { color: var(--accent); }
+a[aria-current] { font-weight: 700; }
+h1, h2, h3 { margin: 0; line-height: 1.25; }
+h1 { font-size: clamp(1.75rem, 4vw, 2.6rem); }
+h2 { font-size: 1.35rem; }
+h3 { font-size: 1rem; }
+.stack, .row { display: flex; }
+.stack { flex-direction: column; }
+.grid { display: grid; }
+.grid > *, .stack > *, .row > * { min-width: 0; }
+.card, .callout, .stat { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.card.borderless { border-color: transparent; }
+.card-header { padding: 14px 16px 0; }
+.card-body, .callout { padding: 14px 16px; }
+.callout { border-inline-start: 4px solid var(--accent); }
+.callout h3 { margin-bottom: 6px; }
+.callout.warning { border-inline-start-color: #926110; }
+.callout.success { border-inline-start-color: #257452; }
+.stat { padding: 10px; font-size: .85rem; }
+.stat strong { font-size: 1.15rem; color: var(--accent); }
+.pill { display: inline-block; padding: 3px 9px; border-radius: 999px; background: var(--highlight); color: var(--accent); font-size: .78rem; font-weight: 650; }
+.pill.neutral { background: #e8edf1; color: var(--muted); }
+.pill.success { background: #e4f4ec; color: #216646; }
+.text.small { font-size: .875rem; }
+.text.secondary { color: var(--muted); }
+.text.semibold { font-weight: 650; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+code { font-size: .88em; overflow-wrap: anywhere; color: var(--accent); }
+.table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); font-size: .875rem; }
+th, td { padding: 9px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+th { background: var(--highlight); }
+.sticky th { position: sticky; top: 0; }
+tbody tr:last-child td { border-bottom: 0; }
+.striped tbody tr:nth-child(even) { background: #f6f9fb; }
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .flow > :nth-child(even) { transform: rotate(90deg); justify-self: center; }
+  table { min-width: 24rem; }
+}
+@media print {
+  nav { display: none; }
+  .card, .callout, tr { break-inside: avoid; }
+  .table-scroll { overflow: visible; }
+}
+</style>
+</head>
+<body>
+<nav aria-label="SetuHaul diagrams"><a href="setuhaul-fde-architecture.html" aria-current="page">API and agent architecture</a><a href="setuhaul-end-to-end-journey.html">End-to-end journey</a></nav>
+<main><div style="background:var(--page);color:var(--ink);min-height:100vh;padding:24px"><div class="stack" style="gap:24px;max-width:1180px;margin:0 auto"><div class="stack" style="gap:8px"><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><span class="pill info">FDE mini-project</span><span class="pill neutral">SetuHaul Logistics</span><span class="pill success">High-scoring blueprint</span></div>
+<h1>Conversational dock exception service</h1>
+<div class="text secondary">Give a delayed driver useful choices without inventing capacity or creating two promises for one dock slot.</div>
+</div>
+<div class="grid" style="grid-template-columns:1.6fr 1fr;gap:16px;align-items:stretch"><section class="card "><h3 class="card-header">What the project is really testing</h3>
+<div class="card-body"><div class="text">This is not mainly a chatbot exercise. It tests whether you can turn messy operational conversation into a controlled workflow whose capacity decisions remain correct under concurrency.</div>
+<hr>
+<div class="grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;align-items:stretch"><div class="stat info"><strong>6</strong><div>Mandatory hand-ins</div>
+</div>
+<div class="stat info"><strong>13</strong><div>Design decisions</div>
+</div>
+<div class="stat success"><strong>0 double bookings</strong><div>Non-negotiable proof</div>
+</div>
+</div>
+</div>
+</section>
+<aside class="callout warning"><h3>The winning principle</h3>
+Use the agent at the ambiguous edges. Use deterministic code, database constraints and transactions at the capacity boundary.</aside>
+</div>
+<div class="stack" style="gap:12px"><h2>Target architecture</h2>
+<div class="stack" style="gap:12px"><div class="grid flow" style="grid-template-columns:1fr 28px 1.2fr 28px 1.4fr 28px 1.3fr;gap:8px;align-items:stretch"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Driver channel</div>
+<div class="text small secondary">CLI, web chat, or scripted scenario</div>
+</div>
+<div style="display:grid;place-items:center;color:var(--muted)">→</div>
+<div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">FastAPI boundary</div>
+<div class="text small secondary">Session, validation, idempotency key, trace ID</div>
+</div>
+<div style="display:grid;place-items:center;color:var(--muted)">→</div>
+<div style="border:1px solid var(--accent);background:var(--highlight);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Conversation orchestrator</div>
+<div class="text small secondary">Model → tool → model loop; asks only for missing facts</div>
+</div>
+<div style="display:grid;place-items:center;color:var(--muted)">→</div>
+<div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Deterministic tools</div>
+<div class="text small secondary">Identify, ETA, feasibility, hold, confirm, release, escalate</div>
+</div>
+</div>
+<div class="grid" style="grid-template-columns:1.15fr 1fr 1fr 1fr;gap:10px;align-items:stretch"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Operational SQLite</div>
+<div class="text small secondary">Supplied 18-table snapshot plus controlled hold/audit tables</div>
+</div>
+<div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Capacity guard</div>
+<div class="text small secondary">Unique active slot, one current appointment, atomic transaction</div>
+</div>
+<div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Conversation state</div>
+<div class="text small secondary">Thread, shipment selection, shown options and version</div>
+</div>
+<div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:12px;min-height:86px"><div class="text semibold">Evidence layer</div>
+<div class="text small secondary">Structured logs, spans, metrics and decision audit trail</div>
+</div>
+</div>
+<aside class="callout info"><h3>Boundary that protects the business</h3>
+The model may interpret “about two hours late” and explain a result. It never decides compatibility, priority, slot ownership, confirmation, penalties, or safety.</aside>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>End-to-end API and agent loop</h2>
+<div class="stack" style="gap:14px"><div class="grid" style="grid-template-columns:0.9fr 1.25fr 1.35fr 1.15fr 1.15fr;gap:10px;align-items:stretch"><div style="background:var(--highlight);border-bottom:2px solid var(--line);padding:8px 10px"><div class="text small semibold">Driver / Ops UI</div>
+</div>
+<div style="background:var(--highlight);border-bottom:2px solid var(--line);padding:8px 10px"><div class="text small semibold">API + security</div>
+</div>
+<div style="background:var(--highlight);border-bottom:2px solid var(--line);padding:8px 10px"><div class="text small semibold">Agent core</div>
+</div>
+<div style="background:var(--highlight);border-bottom:2px solid var(--line);padding:8px 10px"><div class="text small semibold">Tool services</div>
+</div>
+<div style="background:var(--highlight);border-bottom:2px solid var(--line);padding:8px 10px"><div class="text small semibold">Data + evidence</div>
+</div>
+</div>
+<div class="grid" style="grid-template-columns:0.9fr 1.25fr 1.35fr 1.15fr 1.15fr;gap:10px;align-items:start"><div class="stack" style="gap:14px"><div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">1.</span> Send chat message with access token, session ID and request ID.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">12.</span> Render reply, options, exact commitment state and escalation status.</div>
+</div>
+</div>
+<div class="stack" style="gap:14px"><div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">2.</span> Verify OAuth JWT: signature, issuer, audience/client, expiry and token type.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">3.</span> Apply RBAC and resource scope; bind caller to driver, facility or operations role.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">4.</span> Validate payload, enforce idempotency and create trace context.</div>
+</div>
+</div>
+<div class="stack" style="gap:14px"><div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">5.</span> Load conversation history and append the new HumanMessage.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">6.</span> Build messages: SystemMessage + prior messages + HumanMessage.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">7.</span> Model returns AIMessage: either final text or structured tool_calls.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">10.</span> Append ToolMessage results and repeat until final AIMessage or loop limit.</div>
+</div>
+</div>
+<div class="stack" style="gap:14px"><div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">8.</span> Authorize each tool, validate typed arguments, execute deterministic logic.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">9.</span> Return structured success, conflict, stale, validation or escalation result.</div>
+</div>
+</div>
+<div class="stack" style="gap:14px"><div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">8a.</span> Read operational snapshot for lookup and feasibility.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">8b.</span> For hold/confirm: begin transaction, recheck, write, commit.</div>
+</div>
+<div style="border-left:3px solid var(--accent);padding:2px 0 2px 12px"><div class="text small"><span class="text semibold">11.</span> Save history, audit event, trace spans and outcome metrics.</div>
+</div>
+</div>
+</div>
+<aside class="callout warning"><h3>Loop guard</h3>
+Bound the model/tool loop, for example to eight model rounds. Unknown tools, invalid arguments and tool errors become ToolMessages; they never become fabricated success.</aside>
+</div>
+</div>
+<div class="grid" style="grid-template-columns:1fr 1fr;gap:18px;align-items:start"><div class="stack" style="gap:12px"><h2>OAuth and RBAC boundary</h2>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Principal, Permitted actions, Forbidden actions"><table class="striped"><thead><tr><th scope="col">Principal</th><th scope="col">Permitted actions</th><th scope="col">Forbidden actions</th></tr>
+</thead>
+<tbody><tr><td>Driver</td><td>Read own shipment/options; report ETA; request hold/confirm</td><td>Other drivers, facility-wide schedule, policy override</td></tr>
+<tr><td>Warehouse planner</td><td>Read facility queue; approve/reject pending booking; block dock</td><td>Other facilities unless explicitly assigned</td></tr>
+<tr><td>Operations coordinator</td><td>Review escalations; override with reason; contact stakeholders</td><td>Silent override without audit evidence</td></tr>
+<tr><td>Service account</td><td>Execute narrowly scoped internal tool operations</td><td>Interactive login or unrestricted admin access</td></tr>
+</tbody>
+</table>
+</div>
+<aside class="callout info"><h3>Identity never comes from the model</h3>
+The API derives actor ID, role and facility scope from a verified token. Tools receive this trusted context through code, not through model-generated arguments.</aside>
+</div>
+<div class="stack" style="gap:12px"><h2>Concurrency control</h2>
+<section class="card "><h3 class="card-header">Atomic hold or confirmation</h3>
+<div class="card-body"><div class="stack" style="gap:7px"><div class="text small">1. Open a separate database connection and begin an immediate write transaction.</div>
+<div class="text small">2. Expire old holds and reread the selected slot inside the transaction.</div>
+<div class="text small">3. Re-run compatibility and current-appointment checks.</div>
+<div class="text small">4. Insert the active hold/appointment under a partial unique index.</div>
+<div class="text small">5. Commit exactly one winner; map uniqueness/lock failure to a truthful conflict.</div>
+<div class="text small">6. A losing request searches again or escalates. It never claims success.</div>
+</div>
+</div>
+</section>
+<aside class="callout warning"><h3>Why an application lock is not enough</h3>
+Two drivers use different sessions and may reach different workers. Correctness must survive at the shared database constraint and transaction boundary.</aside>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>Commitment state machine</h2>
+<div class="stack" style="gap:12px"><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px"><div class="text small semibold">Available</div>
+</div>
+<div class="text tertiary">→</div>
+</div>
+<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px"><div class="text small semibold">Offered</div>
+</div>
+<div class="text tertiary">→</div>
+</div>
+<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="border:1px solid var(--accent);background:var(--highlight);border-radius:8px;padding:10px 12px"><div class="text small semibold">Held</div>
+</div>
+<div class="text tertiary">→</div>
+</div>
+<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px"><div class="text small semibold">Pending warehouse</div>
+</div>
+<div class="text tertiary">→</div>
+</div>
+<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div style="border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px"><div class="text small semibold">Confirmed</div>
+</div>
+</div>
+</div>
+<div class="grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;align-items:stretch"><section class="card borderless"><h3 class="card-header">Offer</h3>
+<div class="card-body"><div class="text small">Read-only and revocable. Store option IDs and a snapshot/version. Never phrase it as booked.</div>
+</div>
+</section>
+<section class="card borderless"><h3 class="card-header">Hold</h3>
+<div class="card-body"><div class="text small">Short TTL, atomically acquired, one owner. Expiry returns capacity automatically.</div>
+</div>
+</section>
+<section class="card borderless"><h3 class="card-header">Confirm</h3>
+<div class="card-body"><div class="text small">Re-check compatibility and current state inside the same transaction, then commit and notify.</div>
+</div>
+</section>
+</div>
+<div class="text small secondary">Failure paths: Offered → stale; Held → expired/released; Pending → rejected/expired; any unsafe or contradictory case → human escalation.</div>
+</div>
+</div>
+<div class="grid" style="grid-template-columns:1fr 1fr;gap:18px;align-items:start"><div class="stack" style="gap:12px"><h2>Agent tool surface</h2>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Tool, Responsibility"><table class="striped"><thead><tr><th scope="col">Tool</th><th scope="col">Responsibility</th></tr>
+</thead>
+<tbody><tr><td><code>identify_shipments</code></td><td>Resolve the driver’s active shipment; ask when ambiguous</td></tr>
+<tr><td><code>record_eta_update</code></td><td>Persist declared ETA, source, confidence and reason</td></tr>
+<tr><td><code>find_feasible_slots</code></td><td>Apply time, dock, vehicle, load, event and policy rules</td></tr>
+<tr><td><code>hold_slot</code></td><td>Atomically claim short-lived capacity with idempotency</td></tr>
+<tr><td><code>confirm_slot</code></td><td>Revalidate and create the authoritative current appointment</td></tr>
+<tr><td><code>release_hold</code></td><td>Return unused capacity and preserve history</td></tr>
+<tr><td><code>escalate_exception</code></td><td>Create a complete hand-off record; never invent an answer</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>Feasibility is a predicate</h2>
+<section class="card "><h3 class="card-header">A slot is feasible only when every check passes</h3>
+<div class="card-body"><div class="stack" style="gap:8px"><div class="text small"><span class="text semibold">1.</span> Same destination facility and within operating hours</div>
+<div class="text small"><span class="text semibold">2.</span> Arrival plus unload duration fits the usable window</div>
+<div class="text small"><span class="text semibold">3.</span> Required dock type and refrigeration capability match</div>
+<div class="text small"><span class="text semibold">4.</span> Vehicle/load weight fits the dock limit</div>
+<div class="text small"><span class="text semibold">5.</span> No overlapping active appointment, hold, block or dock event</div>
+<div class="text small"><span class="text semibold">6.</span> Facility-specific rules and acceptable finish time pass</div>
+<div class="text small"><span class="text semibold">7.</span> The option is rechecked at hold and again at confirmation</div>
+</div>
+</div>
+</section>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>Exactly what you must hand in</h2>
+<div class="table-scroll" tabindex="0" role="region" aria-label="#, Deliverable, What strong work demonstrates, Suggested artifact"><table class="striped sticky"><thead><tr><th scope="col">#</th><th scope="col">Deliverable</th><th scope="col">What strong work demonstrates</th><th scope="col">Suggested artifact</th></tr>
+</thead>
+<tbody><tr><td>1</td><td>Problem definition + data audit</td><td>Facts, estimates, assumptions, unknowns; every issue backed by SQL</td><td>audit.md + queries/audit.sql</td></tr>
+<tr><td>2</td><td>Decision register</td><td>All 13 required decisions with reason, evidence, trade-off and owner</td><td>decision-register.md</td></tr>
+<tr><td>3</td><td>Working prototype</td><td>Conversation, tools, state, deterministic capacity layer and README versions</td><td>FastAPI app + CLI/UI</td></tr>
+<tr><td>4</td><td>Scenario run</td><td>Delay, clarification, comparison, contention, stale option and escalation</td><td>script + transcript</td></tr>
+<tr><td>5</td><td>Integrity proof</td><td>Competing requests cannot create two active promises</td><td>concurrency test + DB evidence</td></tr>
+<tr><td>6</td><td>Client readout</td><td>Plain-language policy, limits, risks and next steps</td><td>client-readout.md</td></tr>
+</tbody>
+</table>
+</div>
+<div class="text small secondary">Optional only after these pass: a facility-level scheduling tool with a plain-language objective and comparison against simple dispatch rules.</div>
+</div>
+<div class="grid" style="grid-template-columns:1fr 1.1fr;gap:18px;align-items:start"><div class="stack" style="gap:12px"><h2>Decision register coverage</h2>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Area, Decisions, Question family"><table class="striped"><thead><tr><th scope="col">Area</th><th scope="col">Decisions</th><th scope="col">Question family</th></tr>
+</thead>
+<tbody><tr><td>Understand</td><td>1–3</td><td>Minimum facts; conversation-to-shipment linkage; revised ETA and confidence</td></tr>
+<tr><td>Decide</td><td>4–5</td><td>Slot feasibility; what availability means during another decision</td></tr>
+<tr><td>Commit</td><td>6–9</td><td>Offer/hold/confirm policy; priority; optional rescheduling; stale options and retries</td></tr>
+<tr><td>Fail safely</td><td>10–12</td><td>No-slot escalation; refusal language; human approval and takeover</td></tr>
+<tr><td>Prove</td><td>13</td><td>Concurrency evidence that capacity cannot be double-booked</td></tr>
+</tbody>
+</table>
+</div>
+<aside class="callout info"><h3>Use one repeatable decision format</h3>
+Decision → rationale → evidence/query → trade-off → failure mode → human owner.</aside>
+</div>
+<div class="stack" style="gap:12px"><h2>Required demonstration</h2>
+<section class="card "><h3 class="card-header">One recorded or scripted run</h3>
+<div class="card-body"><div class="stack" style="gap:8px"><div class="text small">1. Driver reports a delay and answers clarification questions.</div>
+<div class="text small">2. Driver requests later options and compares them.</div>
+<div class="text small">3. Multiple requests share the same facility schedule.</div>
+<div class="text small">4. At least two requests compete for the same capacity.</div>
+<div class="text small">5. One displayed option changes or disappears before commitment.</div>
+<div class="text small">6. At least one case escalates because no safe automatic result exists.</div>
+</div>
+</div>
+</section>
+<aside class="callout warning"><h3>Integrity test</h3>
+Fire simultaneous hold/confirm requests through separate database connections. Assert one success, all others receive a truthful conflict, and SQL shows exactly one active allocation.</aside>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>Observability and trace evidence</h2>
+<div class="grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));gap:12px;align-items:stretch"><section class="card borderless"><h3 class="card-header">Trace context</h3>
+<div class="card-body"><div class="text small">trace_id, session_id, thread_id, shipment_id, request_id</div>
+</div>
+</section>
+<section class="card borderless"><h3 class="card-header">Span sequence</h3>
+<div class="card-body"><div class="text small">API → model → tool → SQL transaction → message</div>
+</div>
+</section>
+<section class="card borderless"><h3 class="card-header">Business events</h3>
+<div class="card-body"><div class="text small">option_shown, hold_won/lost, stale_option, confirmed, escalated</div>
+</div>
+</section>
+<section class="card borderless"><h3 class="card-header">Measures</h3>
+<div class="card-body"><div class="text small">latency, turns, conflicts, infeasible options, waiting, utilisation</div>
+</div>
+</section>
+</div>
+<div class="text small secondary">Redact driver messages and contact details. Keep enough structured evidence to replay every capacity decision without relying on model prose.</div>
+</div>
+<div class="stack" style="gap:12px"><h2>Build order</h2>
+<div class="grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));gap:10px;align-items:stretch"><div style="border-top:3px solid var(--line);padding-top:10"><div class="text semibold">1. Frame</div>
+<div class="text small secondary">Audit the supplied snapshot and write the operating assumptions.</div>
+</div>
+<div style="border-top:3px solid var(--line);padding-top:10"><div class="text semibold">2. Design</div>
+<div class="text small secondary">Fix the state machine, feasibility policy, priority policy and tool contracts.</div>
+</div>
+<div style="border-top:3px solid var(--line);padding-top:10"><div class="text semibold">3. Build</div>
+<div class="text small secondary">Implement structured tools, persistence, agent loop and API.</div>
+</div>
+<div style="border-top:3px solid var(--accent);padding-top:10"><div class="text semibold">4. Break</div>
+<div class="text small secondary">Attack stale reads, duplicates, retries, contention and no-slot cases.</div>
+</div>
+<div style="border-top:3px solid var(--line);padding-top:10"><div class="text semibold">5. Defend</div>
+<div class="text small secondary">Record the scenario, integrity proof and client-facing explanation.</div>
+</div>
+</div>
+</div>
+<div class="stack" style="gap:12px"><h2>What “perform best” looks like</h2>
+<div class="grid" style="grid-template-columns:1fr 1fr 1fr;gap:14px;align-items:stretch"><aside class="callout success"><h3>Evidence over claims</h3>
+Every data issue has its SQL. Every policy has a test. Every booking has an audit trail.</aside>
+<aside class="callout success"><h3>Truthful language</h3>
+Say offered, held, pending or confirmed precisely. Never let conversational fluency overstate system state.</aside>
+<aside class="callout success"><h3>Break your own design</h3>
+Demonstrate duplicates, stale options, retries, contention, no-slot cases and safe recovery.</aside>
+</div>
+<aside class="callout info"><h3>Recommended scope discipline</h3>
+Finish the six mandatory artifacts to a high standard before attempting the optional scheduler. A transparent FIFO-plus-policy score is better than an unexplained optimizer.</aside>
+</div>
+</div>
+</div>
+</main>
+</body>
+</html>
