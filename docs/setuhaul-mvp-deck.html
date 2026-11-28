@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SetuHaul · MVP deck</title>
+<style>
+:root {
+  --bg: #0d1b26; --slide: #ffffff; --ink: #172836; --muted: #51667a;
+  --line: #d5dee5; --accent: #0b6e8f; --accent-soft: #e6f3f7;
+  --pink: #c2185b; --pink-soft: #fce8f0; --ok: #237a4f; --ok-soft: #e5f4ec;
+  --warn: #9a6408; --warn-soft: #fbf1dc; --bad: #a8322c; --bad-soft: #fbe7e5;
+  font: 18px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
+.deck { height: 100%; display: grid; place-items: center; }
+section.slide {
+  display: none; width: min(1200px, 96vw); aspect-ratio: 16 / 9; background: var(--slide);
+  border-radius: 14px; padding: 44px 56px 36px; position: relative; overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+section.slide.active { display: flex; flex-direction: column; }
+section.slide::before {
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 6px;
+  background: linear-gradient(90deg, var(--accent), var(--pink));
+}
+.kicker { font-size: .7rem; letter-spacing: .14em; text-transform: uppercase; color: var(--pink); font-weight: 700; margin-bottom: 6px; }
+h1 { font-size: 2.6rem; margin: 0 0 12px; line-height: 1.1; }
+h2 { font-size: 1.75rem; margin: 0 0 18px; line-height: 1.2; }
+h3 { font-size: 1rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.small { font-size: .78rem; }
+.tiny { font-size: .68rem; }
+ul { margin: 0; padding-left: 1.1em; }
+li { margin: 3px 0; }
+code { font: .85em ui-monospace, SFMono-Regular, Menlo, monospace; background: #eef2f5; padding: 1px 5px; border-radius: 4px; }
+.body { flex: 1; min-height: 0; }
+.cols { display: grid; gap: 18px; }
+.c2 { grid-template-columns: 1fr 1fr; }
+.c3 { grid-template-columns: repeat(3, 1fr); }
+.c4 { grid-template-columns: repeat(4, 1fr); }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: .82rem; background: #fff; }
+.card.accent { background: var(--accent-soft); border-color: #b9dce7; }
+.card.pink { background: var(--pink-soft); border-color: #f2c0d4; }
+.card.ok { background: var(--ok-soft); border-color: #b9e0ca; }
+.card.warn { background: var(--warn-soft); border-color: #ecd3a0; }
+.card.bad { background: var(--bad-soft); border-color: #efc0bb; }
+.card.dark { background: var(--ink); color: #fff; border-color: var(--ink); }
+.card.dark .muted { color: #b7c6d2; }
+table { width: 100%; border-collapse: collapse; font-size: .76rem; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--ink); color: #fff; font-weight: 600; }
+.pill { display: inline-block; font-size: .66rem; font-weight: 700; padding: 1px 8px; border-radius: 99px; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.info { background: var(--accent-soft); color: var(--accent); }
+.flow { display: flex; align-items: stretch; gap: 8px; font-size: .78rem; }
+.flow .step { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fff; }
+.flow .arrow { align-self: center; color: var(--muted); font-weight: 700; }
+.layer { display: grid; grid-template-columns: 170px 1fr 1fr; gap: 10px; align-items: stretch; font-size: .78rem; margin-bottom: 7px; }
+.layer > div { border-radius: 8px; padding: 8px 10px; border: 1px solid var(--line); }
+.layer .name { font-weight: 700; color: #fff; border: 0; }
+.footer { display: flex; justify-content: space-between; font-size: .66rem; color: var(--muted); margin-top: 10px; }
+.big { font-size: 2.1rem; font-weight: 800; line-height: 1; }
+.hl { color: var(--pink); font-weight: 700; }
+svg text { font-family: system-ui, sans-serif; }
+.nav { position: fixed; bottom: 14px; right: 18px; color: #9fb3c2; font-size: .75rem; }
+@media print {
+  @page { size: 13.333in 7.5in; margin: 0; }
+  html, body { background: #fff; height: auto; }
+  .deck { display: block; }
+  section.slide { display: flex !important; flex-direction: column; width: 13.333in; height: 7.5in; aspect-ratio: auto;
+    border-radius: 0; box-shadow: none; page-break-after: always; break-after: page; }
+  .nav { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="deck">
+
+<!-- 1. Title -->
+<section class="slide">
+  <div class="body" style="display:flex;flex-direction:column;justify-content:center">
+    <div class="kicker">FDE Challenge · MVP walkthrough</div>
+    <h1>SetuHaul Dock Rescheduling Agent</h1>
+    <p style="font-size:1.2rem;max-width:880px" class="muted">A conversational service for delayed truck drivers. The LLM handles the conversation, code makes the decisions, the database enforces the truth, and humans handle the risky cases.</p>
+    <div class="cols c4" style="margin-top:28px">
+      <div class="card accent"><div class="big">1</div>LLM: the chat layer only</div>
+      <div class="card accent"><div class="big">6</div>typed tools the agent can call</div>
+      <div class="card accent"><div class="big">15+</div>deterministic feasibility checks</div>
+      <div class="card pink"><div class="big">10 → 1</div>concurrent holds, one winner (tested)</div>
+    </div>
+  </div>
+  <div class="footer"><span>Agenda: problem · MVP scope · architecture · agent loop · rules · concurrency · human in the loop · guardrails · cost · future scope</span><span>1</span></div>
+</section>
+
+<!-- 2. Problem -->
+<section class="slide">
+  <div class="kicker">The problem</div>
+  <h2>One late truck breaks several promises. A wave of late trucks competes for a few docks.</h2>
+  <div class="body cols c2">
+    <div>
+      <div class="cols c2" style="gap:10px">
+        <div class="card"><div class="big">280–360</div>loads per day</div>
+        <div class="card"><div class="big">32</div>dock doors (the scarce resource)</div>
+        <div class="card"><div class="big">15–25</div>driver exception messages per normal day</div>
+        <div class="card pink"><div class="big">20–35</div>messages in 30 min during a disruption</div>
+      </div>
+      <p class="small muted" style="margin-top:10px">No live GPS. ETAs come from the plan, the driver, the warehouse or an operations override, so each ETA carries a source and a confidence.</p>
+    </div>
+    <div>
+      <div class="card dark" style="margin-bottom:12px">
+        <h3>Problem statement</h3>
+        <p class="small">Give drivers a conversational way to report delays, ask questions and consider revised appointments, while many simultaneous requests compete for limited warehouse capacity, <b>without infeasible or conflicting promises</b>.</p>
+      </div>
+      <div class="card pink">
+        <h3>The hard part: many drivers, one slot</h3>
+        <p class="small">Driver A and Driver B both read slot D2 18:00 as free, and both say "take it". Only one promise can be true. The loser must hear a clear reason and the next option, never a false confirmation.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>Source: FDE Academy project brief, SetuHaul snapshot 4 Aug 2026 (Asia/Kolkata)</span><span>2</span></div>
+</section>
+
+<!-- 3. MVP scope -->
+<section class="slide">
+  <div class="kicker">MVP scope</div>
+  <h2>What the MVP does and what it leaves out</h2>
+  <div class="body cols c3">
+    <div class="card ok">
+      <h3>Happy path (no human needed)</h3>
+      <ol style="padding-left:1.1em;margin:0">
+        <li>Driver signs in and reports a delay</li>
+        <li>The agent identifies the shipment (asks if ambiguous)</li>
+        <li>Tools find feasible later slots</li>
+        <li>Driver compares and picks one</li>
+        <li>The slot is <b>held</b> (5 min TTL)</li>
+        <li>The hold is re-checked and <b>confirmed</b></li>
+      </ol>
+    </div>
+    <div class="card warn">
+      <h3>Exception path (human in the loop)</h3>
+      <ul>
+        <li>No feasible slot exists: open an operations case</li>
+        <li>Changing an already-confirmed booking: needs coordinator approval</li>
+        <li>An urgent load needs a slot held by a lower-urgency load: the engine proposes one move and a coordinator approves it</li>
+        <li>Unverified ETA, deadline or handling: send for review</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Out of scope</h3>
+      <ul>
+        <li>National network optimisation</li>
+        <li>Carrier selection, freight rates</li>
+        <li>Autonomous driver-safety decisions</li>
+        <li>Customs, hazmat and legal workflows</li>
+        <li>Commercial penalty approval</li>
+        <li>Live WhatsApp/SMS sending (simulated)</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer"><span>Decision register items 1, 6, 10 and 12</span><span>3</span></div>
+</section>
+
+<!-- 4. Responsibility split -->
+<section class="slide">
+  <div class="kicker">Who decides what</div>
+  <h2>One LLM for conversation. Everything that decides capacity is plain code.</h2>
+  <div class="body">
+    <div class="layer"><div class="name" style="background:var(--pink)">Conversation<br><span class="tiny" style="font-weight:400">LLM agent + memory</span></div>
+      <div><b>Does:</b> reads free text ("around 90 min late, anything after 7"), asks for missing facts, picks a tool, explains results</div>
+      <div><b>Never:</b> invents availability, decides priority, or claims a booking succeeded without a tool result</div></div>
+    <div class="layer"><div class="name" style="background:#8e44ad">Business tools</div>
+      <div><b>Does:</b> typed Python functions: find slots, hold, confirm, release, open a case</div>
+      <div><b>Never:</b> interprets vague language. Inputs are structured and validated</div></div>
+    <div class="layer"><div class="name" style="background:var(--warn)">Rule engine</div>
+      <div><b>Does:</b> <code>evaluate_slot</code> returns reason codes (dock type, reefer, weight, hours, closures, deadline, ETA confidence)</div>
+      <div><b>Never:</b> uses an LLM guess as the source of truth</div></div>
+    <div class="layer"><div class="name" style="background:var(--ink)">Database</div>
+      <div><b>Does:</b> system of record; transactions + partial unique indexes enforce one active hold/appointment per slot</div>
+      <div><b>Never:</b> allows conflicting commits or an unclear booking state</div></div>
+    <div class="layer"><div class="name" style="background:#7a8a99">Human ops</div>
+      <div><b>Does:</b> approves moves of confirmed bookings, no-slot cases, safety, disputes, policy overrides</div>
+      <div><b>Never:</b> leaves the loop on high-risk decisions</div></div>
+    <p class="small muted" style="margin-top:8px">Workflow vs agent: scheduling, hold and confirm are fixed <b>workflows</b> (predefined code paths). Only the conversation is an <b>agent</b> that chooses its next step.</p>
+  </div>
+  <div class="footer"><span>Mirrors the brief's "where the agent helps and where it stops"</span><span>4</span></div>
+</section>
+
+<!-- 5. HLD -->
+<section class="slide">
+  <div class="kicker">High-level design</div>
+  <h2>Architecture</h2>
+  <div class="body">
+    <svg viewBox="0 0 1100 470" width="100%" height="100%" role="img" aria-label="Architecture diagram">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#51667a"/></marker></defs>
+      <g font-size="13">
+        <!-- clients -->
+        <rect x="10" y="40" width="190" height="80" rx="10" fill="#fce8f0" stroke="#f2c0d4"/>
+        <text x="105" y="72" text-anchor="middle" font-weight="700">Driver app</text>
+        <text x="105" y="94" text-anchor="middle" fill="#51667a">Streamlit · :8501</text>
+        <rect x="10" y="300" width="190" height="80" rx="10" fill="#fce8f0" stroke="#f2c0d4"/>
+        <text x="105" y="332" text-anchor="middle" font-weight="700">Coordinator inbox</text>
+        <text x="105" y="354" text-anchor="middle" fill="#51667a">Streamlit · :8502</text>
+        <!-- API -->
+        <rect x="260" y="20" width="260" height="400" rx="12" fill="#e6f3f7" stroke="#b9dce7"/>
+        <text x="390" y="46" text-anchor="middle" font-weight="700">FastAPI · :8080</text>
+        <rect x="280" y="62" width="220" height="44" rx="8" fill="#fff" stroke="#d5dee5"/><text x="390" y="89" text-anchor="middle">JWT auth + RBAC (Principal)</text>
+        <rect x="280" y="116" width="220" height="44" rx="8" fill="#fff" stroke="#d5dee5"/><text x="390" y="143" text-anchor="middle">/chat → agent loop (≤ 8 rounds)</text>
+        <rect x="280" y="170" width="220" height="44" rx="8" fill="#fff" stroke="#d5dee5"/><text x="390" y="197" text-anchor="middle">/shipments · /slots · /holds</text>
+        <rect x="280" y="224" width="220" height="44" rx="8" fill="#fff" stroke="#d5dee5"/><text x="390" y="251" text-anchor="middle">/cases · /approvals</text>
+        <rect x="280" y="278" width="220" height="44" rx="8" fill="#fff" stroke="#d5dee5"/><text x="390" y="305" text-anchor="middle">/closures (warehouse)</text>
+        <rect x="280" y="352" width="220" height="50" rx="8" fill="#172836"/><text x="390" y="374" text-anchor="middle" fill="#fff">Trace ID · structured logs</text><text x="390" y="392" text-anchor="middle" fill="#b7c6d2" font-size="11">tool_audit table</text>
+        <!-- LLM -->
+        <rect x="580" y="20" width="230" height="86" rx="10" fill="#fff" stroke="#c2185b" stroke-dasharray="5 4"/>
+        <text x="695" y="50" text-anchor="middle" font-weight="700">LLM (OpenRouter)</text>
+        <text x="695" y="72" text-anchor="middle" fill="#51667a" font-size="12">langchain-openai · bind_tools</text>
+        <text x="695" y="92" text-anchor="middle" fill="#51667a" font-size="12">or deterministic router ($0)</text>
+        <!-- services -->
+        <rect x="580" y="130" width="230" height="290" rx="12" fill="#fbf1dc" stroke="#ecd3a0"/>
+        <text x="695" y="156" text-anchor="middle" font-weight="700">Deterministic services</text>
+        <text x="600" y="186">tools.py: find · hold · confirm · release</text>
+        <text x="600" y="214">scheduling.py: evaluate_slot, rank_slots</text>
+        <text x="600" y="242">approvals.py: choose_moves, decide</text>
+        <text x="600" y="270">cases.py: escalation hand-off</text>
+        <text x="600" y="298">scheduling_store.py: snapshot loader</text>
+        <text x="600" y="326">notifications.py: outbox worker</text>
+        <text x="600" y="360" fill="#9a6408" font-size="12">Pure Python, no LLM, unit-tested</text>
+        <!-- DB -->
+        <rect x="870" y="130" width="220" height="290" rx="12" fill="#172836"/>
+        <text x="980" y="158" text-anchor="middle" fill="#fff" font-weight="700">SQLite (system of record)</text>
+        <text x="885" y="188" fill="#dfe8ee" font-size="12">18 supplied tables + views</text>
+        <text x="885" y="212" fill="#dfe8ee" font-size="12">slot_holds (TTL, idempotency)</text>
+        <text x="885" y="236" fill="#dfe8ee" font-size="12">shipment_scheduling_policy</text>
+        <text x="885" y="260" fill="#dfe8ee" font-size="12">shipment_cargo_tags</text>
+        <text x="885" y="284" fill="#dfe8ee" font-size="12">receiving_closures, coverage</text>
+        <text x="885" y="308" fill="#dfe8ee" font-size="12">operations_cases, approvals</text>
+        <text x="885" y="332" fill="#dfe8ee" font-size="12">notification_outbox</text>
+        <text x="885" y="370" fill="#f6a5c4" font-size="12">BEGIN IMMEDIATE +</text>
+        <text x="885" y="388" fill="#f6a5c4" font-size="12">partial unique indexes</text>
+        <!-- Email -->
+        <rect x="870" y="20" width="220" height="86" rx="10" fill="#fff" stroke="#d5dee5"/>
+        <text x="980" y="54" text-anchor="middle" font-weight="700">Alerts</text>
+        <text x="980" y="76" text-anchor="middle" fill="#51667a" font-size="12">simulated / SMTP STARTTLS</text>
+        <!-- arrows -->
+        <line x1="200" y1="80" x2="258" y2="80" stroke="#51667a" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="200" y1="340" x2="258" y2="340" stroke="#51667a" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="500" y1="138" x2="578" y2="70" stroke="#c2185b" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="500" y1="200" x2="578" y2="220" stroke="#51667a" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="810" y1="260" x2="868" y2="260" stroke="#51667a" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="980" y1="130" x2="980" y2="108" stroke="#51667a" stroke-width="2" marker-end="url(#a)"/>
+        <text x="520" y="452" font-size="12" fill="#51667a">The LLM only reaches the database through typed tools. Identity and role come from the JWT, never from model arguments.</text>
+      </g>
+    </svg>
+  </div>
+  <div class="footer"><span>Frontends are thin HTTP clients. All rules live in the backend.</span><span>5</span></div>
+</section>
+
+<!-- 6. Agent loop -->
+<section class="slide">
+  <div class="kicker">Agent core</div>
+  <h2>The message loop: System → Human → AI (tool_calls) → Tool → AI</h2>
+  <div class="body">
+    <div class="flow" style="margin-bottom:16px">
+      <div class="step"><b>SystemMessage</b><br><span class="muted">Rules: never invent capacity, ask for missing facts, a hold is not a booking</span></div><div class="arrow">→</div>
+      <div class="step"><b>HumanMessage</b><br><span class="muted">"Tyre burst near Neemrana, ~90 min late. Anything after 7?"</span></div><div class="arrow">→</div>
+      <div class="step" style="background:var(--pink-soft)"><b>AIMessage</b><br><span class="muted">tool_calls: <code>find_feasible_slots(SHP1013, earliest_ts=19:00)</code></span></div><div class="arrow">→</div>
+      <div class="step" style="background:var(--warn-soft)"><b>ToolMessage</b><br><span class="muted">JSON: options[], reason_codes[], evaluated_at</span></div><div class="arrow">→</div>
+      <div class="step" style="background:var(--ok-soft)"><b>AIMessage</b><br><span class="muted">"Two options: D2 19:00 or D4 20:00. Want me to hold one?"</span></div>
+    </div>
+    <div class="cols c3">
+      <div class="card">
+        <h3>Tools exposed to the model</h3>
+        <ul class="small">
+          <li><code>identify_active_shipments()</code></li>
+          <li><code>get_shipment(id)</code></li>
+          <li><code>find_feasible_slots(id, earliest_ts)</code></li>
+          <li><code>hold_slot(id, slot, idempotency_key)</code></li>
+          <li><code>confirm_hold(hold_id, key)</code></li>
+          <li><code>release_hold(hold_id)</code></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Memory and bounds</h3>
+        <ul class="small">
+          <li>Session history is persisted and replayed each turn</li>
+          <li>The loop stops after <b>8 model rounds</b></li>
+          <li>Every tool call is authorized, validated and written to <code>tool_audit</code></li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <h3>Two modes</h3>
+        <p class="small"><b>llm</b>: the full LangChain tool-calling loop above.<br><b>deterministic</b> (default): a keyword router that calls the same tools. Free and repeatable for tests, but it <b>cannot</b> ask clarifying questions.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>backend/agent.py: llm_turn(), deterministic_turn()</span><span>6</span></div>
+</section>
+
+<!-- 7. Rule engine -->
+<section class="slide">
+  <div class="kicker">Rule engine</div>
+  <h2>Feasibility is a list of checks. Every rejection carries a reason code.</h2>
+  <div class="body cols c2">
+    <div>
+      <table>
+        <tr><th>Group</th><th>Reason codes</th></tr>
+        <tr><td>Shipment</td><td><code>SHIPMENT_NOT_SCHEDULABLE</code> <code>ARRIVAL_UNVERIFIED</code> <code>BEFORE_ARRIVAL</code></td></tr>
+        <tr><td>Truck/load fit</td><td><code>INCOMPATIBLE_DOCK</code> <code>REFRIGERATION_REQUIRED</code> <code>WEIGHT_EXCEEDS_DOCK_LIMIT</code> <code>HEAVY_DOCK_REQUIRED</code></td></tr>
+        <tr><td>Time</td><td><code>UNLOAD_EXCEEDS_SLOT</code> <code>OUTSIDE_OPERATING_HOURS</code> <code>AFTER_LAST_START</code> <code>MISSES_UNLOAD_DEADLINE</code></td></tr>
+        <tr><td>Capacity</td><td><code>SLOT_OCCUPIED</code> <code>SLOT_HELD</code> <code>DOCK_UNAVAILABLE</code> <code>FACILITY/GATE/DOCK_CLOSED</code></td></tr>
+        <tr><td>Evidence</td><td><code>SCHEDULE_UNVERIFIED</code> <code>DEADLINE_UNVERIFIED</code> <code>HANDLING_REQUIRES_REVIEW</code></td></tr>
+      </table>
+      <p class="small muted" style="margin-top:8px">The same <code>evaluate_slot</code> runs at <b>search</b>, at <b>hold</b> and again at <b>confirm</b>, so a stale option is caught before it becomes a promise.</p>
+    </div>
+    <div>
+      <div class="card warn" style="margin-bottom:10px">
+        <h3>Cargo tags and urgency (my extension to the data)</h3>
+        <p class="small"><b>Tags</b> (perishable, temperature-controlled, medical, export, defence) add context and handling checks. <b>A tag alone grants no priority.</b></p>
+        <p class="small"><b>Urgency</b>: routine &lt; time_sensitive &lt; urgent &lt; emergency. It is verified by operations, with a recorded source and reason. Urgent or perishable loads <b>must</b> have a verified <code>latest_unload_by</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Why plain Python, not a rules product?</h3>
+        <p class="small">There are about 15 checks, they are unit-tested, and each one is easy to read. A rules engine such as Drools (JVM) or GoRules ZEN (JSON decision tables) is worth adding only when <b>business users</b> need to edit policy without a deploy. If that happens, the priority/urgency table is the first candidate, not concurrency.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>backend/scheduling.py · sql/002_scheduling_policy.sql</span><span>7</span></div>
+</section>
+
+<!-- 8. State machine -->
+<section class="slide">
+  <div class="kicker">Commitment states</div>
+  <h2>Showing is not reserving. Reserving is not confirming.</h2>
+  <div class="body">
+    <svg viewBox="0 0 1100 300" width="100%" role="img" aria-label="Commitment state machine">
+      <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#51667a"/></marker></defs>
+      <g font-size="14">
+        <rect x="20" y="110" width="160" height="70" rx="35" fill="#e6f3f7" stroke="#0b6e8f"/><text x="100" y="140" text-anchor="middle" font-weight="700">OFFERED</text><text x="100" y="160" text-anchor="middle" font-size="11" fill="#51667a">read only, no ownership</text>
+        <rect x="280" y="110" width="160" height="70" rx="35" fill="#fbf1dc" stroke="#9a6408"/><text x="360" y="140" text-anchor="middle" font-weight="700">HELD</text><text x="360" y="160" text-anchor="middle" font-size="11" fill="#51667a">5-min TTL, 1 per slot</text>
+        <rect x="560" y="30" width="200" height="70" rx="35" fill="#e5f4ec" stroke="#237a4f"/><text x="660" y="60" text-anchor="middle" font-weight="700">CONFIRMED</text><text x="660" y="80" text-anchor="middle" font-size="11" fill="#51667a">appointment in system of record</text>
+        <rect x="560" y="190" width="200" height="70" rx="35" fill="#fce8f0" stroke="#c2185b"/><text x="660" y="220" text-anchor="middle" font-weight="700">APPROVAL_REQUIRED</text><text x="660" y="240" text-anchor="middle" font-size="11" fill="#51667a">replaces a confirmed booking</text>
+        <rect x="880" y="190" width="200" height="70" rx="35" fill="#e5f4ec" stroke="#237a4f"/><text x="980" y="220" text-anchor="middle" font-weight="700">COMMITTED</text><text x="980" y="240" text-anchor="middle" font-size="11" fill="#51667a">coordinator approved, rechecked</text>
+        <rect x="280" y="230" width="160" height="56" rx="28" fill="#f2f4f6" stroke="#9aa9b5"/><text x="360" y="263" text-anchor="middle" font-size="12">EXPIRED / RELEASED</text>
+        <line x1="180" y1="145" x2="278" y2="145" stroke="#51667a" stroke-width="2" marker-end="url(#b)"/><text x="229" y="135" text-anchor="middle" font-size="11">hold_slot</text>
+        <line x1="440" y1="130" x2="558" y2="70" stroke="#51667a" stroke-width="2" marker-end="url(#b)"/><text x="470" y="88" font-size="11">confirm (no prior booking)</text>
+        <line x1="440" y1="160" x2="558" y2="220" stroke="#51667a" stroke-width="2" marker-end="url(#b)"/><text x="470" y="210" font-size="11">confirm (has booking)</text>
+        <line x1="760" y1="225" x2="878" y2="225" stroke="#51667a" stroke-width="2" marker-end="url(#b)"/><text x="819" y="215" text-anchor="middle" font-size="11">approve</text>
+        <line x1="360" y1="180" x2="360" y2="228" stroke="#9aa9b5" stroke-width="2" marker-end="url(#b)"/><text x="370" y="208" font-size="11" fill="#51667a">TTL / release</text>
+      </g>
+    </svg>
+    <div class="cols c3" style="margin-top:6px">
+      <div class="card"><b>What the driver hears at HELD:</b> <span class="muted">"Held for 5 minutes. It is not final until confirmation succeeds."</span></div>
+      <div class="card"><b>On SLOT_CONFLICT:</b> <span class="muted">"That slot was taken or became infeasible. I have not promised it. Here is the next option."</span></div>
+      <div class="card"><b>On APPROVAL_REQUIRED:</b> <span class="muted">"Your current booking stays in place until a coordinator approves the change."</span></div>
+    </div>
+  </div>
+  <div class="footer"><span>Decision register item 6 · backend/tools.py</span><span>8</span></div>
+</section>
+
+<!-- 9. Concurrency -->
+<section class="slide">
+  <div class="kicker">Concurrency and integrity</div>
+  <h2>The database, not the prompt, picks the single winner</h2>
+  <div class="body cols c2">
+    <div>
+      <div class="card dark" style="margin-bottom:12px">
+        <h3>Three layers of protection</h3>
+        <ol class="small" style="padding-left:1.1em;margin:0">
+          <li><b><code>BEGIN IMMEDIATE</code></b>: takes the write lock before reading, so two writers can't both read "free" and then both write</li>
+          <li><b>Re-check inside the transaction</b>: <code>evaluate_slot</code> runs again on fresh state</li>
+          <li><b>Partial unique indexes</b>: one ACTIVE hold per slot, one active appointment per slot, one current appointment per shipment. A losing insert raises <code>IntegrityError</code>, which becomes <code>SLOT_CONFLICT</code></li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>Retries and duplicates</h3>
+        <p class="small">An <b>idempotency key</b> on hold replays the stored result instead of creating a second hold. A key reused for a different slot is rejected. A confirm replay returns the same appointment.</p>
+      </div>
+    </div>
+    <div>
+      <div class="card pink" style="margin-bottom:12px">
+        <h3>Integrity proof (automated test)</h3>
+        <p class="small"><code>test_concurrent_holds_create_exactly_one_winner</code>: 10 threads hold the same slot at once.</p>
+        <p class="small"><b>Result:</b> exactly 1 <code>HELD</code>, 9 <code>SLOT_CONFLICT</code>, and 1 ACTIVE row in <code>slot_holds</code>.</p>
+        <p class="small">Also tested: two approval proposals for one slot (one commits), a forced insert failure (both bookings roll back), and a closure that arrives during review (the proposal goes stale).</p>
+      </div>
+      <div class="card">
+        <h3>Why not an in-memory lock?</h3>
+        <p class="small">Competing drivers can land on different workers and sessions. Only the database sees every request, so the integrity boundary lives there.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>tests/test_core.py · tests/test_disruption_demo.py</span><span>9</span></div>
+</section>
+
+<!-- 10. Priority -->
+<section class="slide">
+  <div class="kicker">Priority under contention</div>
+  <h2>Does the high-priority truck get the slot? Partly. Here is the honest picture.</h2>
+  <div class="body cols c2">
+    <div class="card ok">
+      <h3><span class="pill ok">BUILT</span> Priority through human-approved moves</h3>
+      <ul class="small">
+        <li>If an urgent or emergency load (with a verified deadline) finds no free slot, <code>choose_moves</code> looks for a <b>strictly lower-urgency</b> confirmed booking it could displace</li>
+        <li>The displaced load must have a feasible later slot that still meets <b>its own</b> deadline</li>
+        <li>At most <b>one move</b>, and loads already unloading or locked are protected</li>
+        <li>A coordinator approves it, both shipments are re-checked, and both changes commit in <b>one transaction</b></li>
+        <li>The proposal expires in 15 minutes for urgent loads</li>
+      </ul>
+    </div>
+    <div class="card bad">
+      <h3><span class="pill bad">GAP</span> The race for a free slot is first come, first served</h3>
+      <ul class="small">
+        <li>When two drivers race for the same <b>open</b> slot, whoever's transaction runs first wins, regardless of urgency</li>
+        <li>So a routine load can grab the last reefer slot seconds before a perishable one</li>
+      </ul>
+      <h3 style="margin-top:10px">Planned fix</h3>
+      <ul class="small">
+        <li><b>Short claim window</b> (e.g. 30–60 s) per scarce slot: collect requests, rank them with a transparent score (urgency, deadline slack, gate-in, wait time), then award</li>
+        <li>Or <b>reserve the last compatible slot</b> for loads above a set urgency until a cutoff time</li>
+        <li>The database index stays the final guard either way</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer"><span>backend/approvals.py: choose_moves, commit_moves · decision register item 7</span><span>10</span></div>
+</section>
+
+<!-- 11. Human in the loop -->
+<section class="slide">
+  <div class="kicker">Human in the loop</div>
+  <h2>Escalate with a complete record. Never invent an answer.</h2>
+  <div class="body cols c2">
+    <div>
+      <div class="flow" style="flex-direction:column;gap:6px">
+        <div class="step"><b>1. Driver</b>: "Find later slots" returns <code>NO_FEASIBLE_SLOT</code> plus the reason codes</div>
+        <div class="step"><b>2. Case opened</b>: shipment, ETA and confidence, rules checked, rejected reasons, urgency, due time (15 min if urgent)</div>
+        <div class="step"><b>3. Proposal</b> (if safe): the engine computes one move. Otherwise the case stays with operations</div>
+        <div class="step"><b>4. Alert</b>: the outbox worker sends a simulated alert or an SMTP email with a link to the scoped inbox, and retries on failure</div>
+        <div class="step"><b>5. Coordinator</b>: claims the case, messages the driver in the same chat, then approves or rejects with a reason</div>
+        <div class="step" style="background:var(--ok-soft)"><b>6. Commit</b>: re-check, then an atomic commit. If anything changed, the proposal goes stale and the original bookings are kept</div>
+      </div>
+    </div>
+    <div>
+      <table>
+        <tr><th>Needs a person</th><th>Trigger</th></tr>
+        <tr><td>No feasible slot</td><td><code>NO_FEASIBLE_SLOT</code></td></tr>
+        <tr><td>Change a confirmed booking</td><td><code>APPROVAL_REQUIRED</code></td></tr>
+        <tr><td>Bump a lower-urgency load</td><td>approval proposal</td></tr>
+        <tr><td>Unverified evidence</td><td><code>ARRIVAL/DEADLINE/SCHEDULE_UNVERIFIED</code></td></tr>
+        <tr><td>Special handling (medical custody, defence)</td><td><code>HANDLING_REQUIRES_REVIEW</code></td></tr>
+        <tr><td>Safety, penalties, disputes</td><td>always human (out of agent scope)</td></tr>
+      </table>
+      <p class="small muted" style="margin-top:8px">The coordinator approves proposals the engine computed. They don't hand-edit slots, so every change stays checked and audited.</p>
+    </div>
+  </div>
+  <div class="footer"><span>backend/cases.py · backend/approvals.py · frontend/coordinator.py</span><span>11</span></div>
+</section>
+
+<!-- 12. Guardrails -->
+<section class="slide">
+  <div class="kicker">Security and guardrails</div>
+  <h2>RBAC, guardrails and observability</h2>
+  <div class="body cols c3">
+    <div class="card accent">
+      <h3>RBAC</h3>
+      <ul class="small">
+        <li><b>Driver</b>: only their own shipments (403 otherwise, tested)</li>
+        <li><b>Warehouse planner</b>: their facility; can report and clear closures, but has no inbox access</li>
+        <li><b>Coordinator</b>: approvals and cases for assigned facilities; cross-facility decisions are rejected</li>
+        <li>Identity comes from the JWT <code>Principal</code>, <b>never from model arguments</b></li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h3>LLM guardrails</h3>
+      <ul class="small">
+        <li>The model can only act through 6 typed, schema-validated tools</li>
+        <li>Every tool re-authorizes the caller</li>
+        <li>Bounded loop of 8 rounds</li>
+        <li>The model never sees other drivers' personal data. Refusals give the reason without naming who holds the slot</li>
+        <li>Prompt injection ("ignore rules, book D2") can't bypass the checks, because the rules live in code</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Observability</h3>
+      <ul class="small">
+        <li>A trace ID on every response, shown in the UI</li>
+        <li>Structured events for HTTP, model calls and tool calls</li>
+        <li><code>tool_audit</code>: actor, arguments, result code</li>
+        <li>An audit trail for cases, approvals and decisions</li>
+        <li>Raw tokens and free-text messages are kept out of logs</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer"><span>backend/auth.py · backend/observability.py · demo uses HS256. Production would use OIDC/JWKS</span><span>12</span></div>
+</section>
+
+<!-- 13. Cost & scale -->
+<section class="slide">
+  <div class="kicker">Cost and scale</div>
+  <h2>The LLM is the only per-message cost, and it is small</h2>
+  <div class="body cols c2">
+    <div>
+      <table>
+        <tr><th>Driver</th><th>Estimate</th></tr>
+        <tr><td>Exception conversations per day</td><td>15–25 normal · up to ~60 on a disruption day</td></tr>
+        <tr><td>Turns per conversation</td><td>~4–6 driver turns</td></tr>
+        <tr><td>Model rounds per turn</td><td>1–3 (tool call + answer)</td></tr>
+        <tr><td>Input tokens per round</td><td>~3–5k (system prompt + tool schemas + history + tool JSON)</td></tr>
+        <tr><td><b>Per conversation</b></td><td><b>~30–60k input, ~2k output</b></td></tr>
+        <tr><td><b>Per day</b></td><td><b>~1–3M input tokens</b></td></tr>
+      </table>
+      <p class="small muted" style="margin-top:8px">Daily cost = tokens × your model's current per-million-token price. Check live pricing before quoting a number. Rule checks, holds and the database cost nothing per call.</p>
+    </div>
+    <div>
+      <div class="card ok" style="margin-bottom:10px">
+        <h3>Cost levers</h3>
+        <ul class="small">
+          <li><b>Prompt caching</b> for the system prompt and tool schemas (the largest repeated input)</li>
+          <li>Use a <b>small, fast model</b> for the conversation. Capacity reasoning doesn't need a big one</li>
+          <li>Trim tool results to the top N options</li>
+          <li>Deterministic mode costs $0 for demos and tests</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Scale</h3>
+        <p class="small">The hard part is a <b>burst</b> (20–35 messages in 30 minutes against a few slots), not throughput. SQLite with a single writer is fine for one site. For 6 facilities and multiple workers, move to <b>Postgres</b> with row locks (<code>SELECT … FOR UPDATE</code>) and the same unique constraints.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>Token figures are planning estimates, not measured. Measure them with tool_audit and model-call spans.</span><span>13</span></div>
+</section>
+
+<!-- 14. Tech stack -->
+<section class="slide">
+  <div class="kicker">Tech stack</div>
+  <h2>What is used, where and why</h2>
+  <div class="body">
+    <table>
+      <tr><th>Component</th><th>Library / version</th><th>Where</th><th>Why</th></tr>
+      <tr><td>API</td><td>FastAPI 0.118.0 · Uvicorn 0.37.0</td><td><code>backend/app.py</code>, <code>operations_api.py</code></td><td>Typed endpoints, auto docs at /docs</td></tr>
+      <tr><td>Validation</td><td>Pydantic 2.x</td><td><code>backend/models.py</code></td><td>Structured tool inputs and outputs</td></tr>
+      <tr><td>Agent</td><td>langchain-core 1.6.10 · langchain-openai 1.7.2</td><td><code>backend/agent.py</code></td><td>Message types, <code>bind_tools</code>, OpenRouter-compatible</td></tr>
+      <tr><td>Rules</td><td>Plain Python (dataclasses, zoneinfo)</td><td><code>backend/scheduling.py</code></td><td>Transparent, testable, no LLM</td></tr>
+      <tr><td>Database</td><td>SQLite (stdlib <code>sqlite3</code>)</td><td><code>backend/db.py</code>, <code>sql/*.sql</code></td><td>The supplied snapshot, transactions, partial indexes</td></tr>
+      <tr><td>Auth</td><td>PyJWT 2.x (HS256 demo)</td><td><code>backend/auth.py</code></td><td>Principal + role + scope</td></tr>
+      <tr><td>UI</td><td>Streamlit 1.x</td><td><code>frontend/app.py</code>, <code>coordinator.py</code></td><td>Fast to build. The UI revamp is planned work</td></tr>
+      <tr><td>Alerts</td><td>smtplib (STARTTLS), outbox pattern</td><td><code>backend/notifications.py</code></td><td>Durable, retryable hand-off</td></tr>
+      <tr><td>Tests</td><td>pytest 8 · httpx · ThreadPoolExecutor</td><td><code>tests/</code></td><td>Concurrency proof, RBAC, end-to-end demo</td></tr>
+    </table>
+  </div>
+  <div class="footer"><span>requirements.txt</span><span>14</span></div>
+</section>
+
+<!-- 15. Future scope: failure scenarios -->
+<section class="slide">
+  <div class="kicker">Future scope · failure scenarios</div>
+  <h2>23 failure scenarios: what's covered, what's next, what stays human</h2>
+  <div class="body cols c3">
+    <div class="card ok">
+      <h3><span class="pill ok">COVERED IN MVP</span></h3>
+      <ul class="small">
+        <li>03 Days fully booked → case, existing booking kept</li>
+        <li>04 Missing or stale schedule → <code>SCHEDULE_UNVERIFIED</code></li>
+        <li>05 Perishable deadline → <code>MISSES_UNLOAD_DEADLINE</code></li>
+        <li>10 / 17 Dock fails after an offer → re-checked at confirm</li>
+        <li>11 New delay invalidates an offer → ETA re-read at confirm</li>
+        <li>14 Retries and duplicates → idempotency keys</li>
+        <li>15 Alert delivery fails → outbox with retry and lease</li>
+        <li>18 / 19 Gate or facility closure → closures by scope</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h3><span class="pill warn">NEXT</span></h3>
+      <ul class="small">
+        <li>09 Critical loads racing for one slot → priority claim window</li>
+        <li>01 / 02 Shared incident (flood, strike) → one incident links many shipments and pauses auto-rebooking</li>
+        <li>12 Gate-in and yard queue in feasibility</li>
+        <li>16 Contradictory evidence → verification step</li>
+        <li>22 Scheduler outage → read-only mode, then reconcile</li>
+        <li>23 Phased reopening and backlog sequencing (scheduling tool)</li>
+        <li>13 Alternate site or overtime approval</li>
+      </ul>
+    </div>
+    <div class="card bad">
+      <h3><span class="pill bad">ESCALATE ONLY</span></h3>
+      <p class="small">These are safety and quality decisions. The agent records the case and hands off. It never decides.</p>
+      <ul class="small">
+        <li>06 Reefer failure or temperature excursion</li>
+        <li>07 Emergency medicine routing</li>
+        <li>08 Controlled custody</li>
+        <li>20 Power failure</li>
+        <li>21 Fire, smoke or evacuation</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer"><span>Full list: FAILURE_SCENARIOS.txt (its status column predates cases, closures and the outbox and needs updating)</span><span>15</span></div>
+</section>
+
+<!-- 16. Roadmap -->
+<section class="slide">
+  <div class="kicker">Roadmap</div>
+  <h2>Next steps</h2>
+  <div class="body cols c4">
+    <div class="card pink">
+      <h3>1 · Driver experience</h3>
+      <ul class="small">
+        <li>Rebuild the UI as a chat-first mobile view: option cards, a hold countdown, clear status</li>
+        <li>Make llm mode the demo path so the agent asks clarifying questions</li>
+        <li>WhatsApp channel adapter</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h3>2 · Fair allocation</h3>
+      <ul class="small">
+        <li>Priority claim window for scarce slots</li>
+        <li>A transparent score: urgency, deadline slack, gate-in, wait time</li>
+        <li>Facility scheduling tool: a dispatch rule first, CP-SAT only if justified</li>
+      </ul>
+    </div>
+    <div class="card accent">
+      <h3>3 · Prove it</h3>
+      <ul class="small">
+        <li>A scripted scenario run on the real snapshot ladder (THR011 → SHP1015)</li>
+        <li>Multi-turn agent evals</li>
+        <li>Metrics: turns to outcome, % auto-resolved, stale options, waiting time</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>4 · Production</h3>
+      <ul class="small">
+        <li>Postgres with row locks</li>
+        <li>OIDC/JWKS authentication</li>
+        <li>Prompt caching and per-tenant cost tracking</li>
+        <li>Shared incidents and outage mode</li>
+      </ul>
+    </div>
+  </div>
+  <div class="card dark" style="margin-top:12px">
+    <b>In one line:</b> the LLM handles the conversation, code makes the decisions, the database enforces the truth, and humans handle the risky cases, with correctness proven when many drivers compete for one slot.
+  </div>
+  <div class="footer"><span>Questions?</span><span>16</span></div>
+</section>
+
+</div>
+<div class="nav">← → or click · P to print/PDF</div>
+<script>
+const slides = [...document.querySelectorAll('section.slide')];
+let i = Math.max(0, Math.min(slides.length - 1, (parseInt(location.hash.slice(1)) || 1) - 1));
+function show(n) { i = Math.max(0, Math.min(slides.length - 1, n)); slides.forEach((s, k) => s.classList.toggle('active', k === i)); history.replaceState(null, '', '#' + (i + 1)); }
+document.addEventListener('keydown', e => {
+  if (['ArrowRight', 'PageDown', ' '].includes(e.key)) show(i + 1);
+  if (['ArrowLeft', 'PageUp'].includes(e.key)) show(i - 1);
+  if (e.key === 'Home') show(0);
+  if (e.key === 'End') show(slides.length - 1);
+  if (e.key.toLowerCase() === 'p') window.print();
+});
+document.addEventListener('click', e => { if (e.target.closest('a')) return; show(i + (e.clientX > innerWidth / 2 ? 1 : -1)); });
+show(i);
+</script>
+</body>
+</html>

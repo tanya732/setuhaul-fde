@@ -7,7 +7,8 @@ A conversational dock-rescheduling prototype for delayed truck drivers. The agen
 ```text
 backend/             FastAPI, auth/RBAC, agent loop, tools and database layer
 frontend/            Separate Streamlit HTTP client
-data/setuhaul.db     Working copy of the supplied snapshot
+data/setuhaul.db     The supplied snapshot (read-only; the app refuses to write to it)
+data/runtime/        The app's working copy, created on first start (git-ignored)
 sql/                 Runtime migration and evidence queries
 docs/                Architecture, data audit, decisions and SQL guide
 tests/               Tool, authorization and concurrency proof
@@ -34,7 +35,15 @@ python -m streamlit run frontend/app.py
 
 Open `http://localhost:8501`. FastAPI documentation is at `http://127.0.0.1:8080/docs`.
 
-In Streamlit, connect a demo driver and select a shipment. **Find later slots** verifies receiving hours, arrival, unloading duration, handling needs, and closures. When no safe window exists, **Ask operations to review** opens a case. If a shipment already has a confirmed booking, changing it requires coordinator approval.
+The API creates `data/runtime/setuhaul-runtime.db` from the supplied snapshot the first time it starts, and all bookings, holds and cases are written there. To start over with clean data, stop the API and run:
+
+```bash
+python -m scripts.reset_runtime_db
+```
+
+In the driver app, sign in as a demo driver and pick a shipment. Describe the problem in the chat ("tyre burst, about 2 hours late"). The assistant looks for later windows, and a reported problem opens an operations case so the coordinator sees it. **Find later slots** checks receiving hours, arrival, unloading time, handling needs and closures. If a shipment already has a booking (confirmed or pending), changing it needs coordinator approval.
+
+Each driver has one conversation, saved under their driver ID. It survives sign-out, refresh and new sessions, and coordinator replies appear in it. Refreshing the browser signs you out (Streamlit keeps the sign-in in the browser session), but the history is still there after you sign back in.
 
 For the multi-day closure scenario with a feasible priority move, run the [scenario walkthrough](docs/SCENARIO_RUN.md). It uses a separate database and includes the driver app, coordinator inbox, and simulated alert worker.
 
@@ -44,7 +53,15 @@ If shipment loading returns `GET /shipments` with HTTP 404, restart Uvicorn from
 
 The default `SETUHAUL_AGENT_MODE=deterministic` runs without a paid model and is suitable for repeatable demonstrations and tests. It still calls the real operational tools.
 
-Set `SETUHAUL_AGENT_MODE=llm` and configure `OPEN_ROUTER_API_KEY` to enable the complete SystemMessage → AIMessage → tool call → ToolMessage loop. The loop is bounded to eight model rounds.
+For the real agent, put these in `.env` (it is git-ignored) and restart the API:
+
+```bash
+SETUHAUL_AGENT_MODE=llm
+OPEN_ROUTER_API_KEY=your-key
+OPEN_ROUTER_MODEL=google/gemini-2.5-flash
+```
+
+This runs the complete SystemMessage → AIMessage → tool call → ToolMessage loop, bounded to eight model rounds. The model is told which shipment the driver has selected, reports problems to operations with the `report_problem` tool, and asks which shipment the driver means when it isn't clear. Deterministic mode cannot interpret free text; it matches keywords such as "late", "breakdown" or "flood".
 
 ## Authentication
 
@@ -52,9 +69,13 @@ The driver app and operations inbox each open to a sign-in screen. Start the
 driver app on port 8501 and the coordinator app with
 `python -m streamlit run frontend/coordinator.py --server.port 8502`.
 With demo mode enabled, choose a driver ID or an assigned coordinator
-facility. Each app also accepts an issued access token. FastAPI verifies the
-identity and role before showing the dashboard. Drivers see their own
-shipments, and coordinators see approval requests for their assigned facility.
+facility. The coordinator inbox also accepts an issued access token; the driver
+app offers demo sign-in only, because nothing in this prototype issues driver
+tokens. FastAPI verifies the identity and role before showing the dashboard.
+Drivers see their own shipments and conversation. Coordinators open on
+**Needs attention**: every open case for their facility, pending approvals
+first, then by urgency. From there they claim a case, reply to the driver,
+approve or reject a change, or resolve the case with a reason.
 
 If driver chat reports HTTP 404 for `GET /shipments/{shipment_id}/cases`,
 restart FastAPI from this checkout and verify that the route is listed at

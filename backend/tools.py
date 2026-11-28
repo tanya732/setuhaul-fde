@@ -11,7 +11,8 @@ from .db import connect, now_iso, row_dict, write_transaction
 
 
 from .scheduling import aware, evaluate_slot, rank_slots
-from .scheduling_store import current_appointment, load_snapshot, replace_appointment
+from .cases import resolve_case
+from .scheduling_store import REPLACEABLE_STATUSES, current_appointment, load_snapshot, replace_appointment
 
 
 def shipment_context(shipment_id: str, principal: Principal) -> dict:
@@ -139,7 +140,7 @@ def confirm_hold(hold_id: str, idempotency_key: str, principal: Principal) -> di
                 return {"code": "SLOT_CONFLICT", "reason_codes": list(reasons),
                         "message": "Slot is no longer feasible or available"}
             old = current_appointment(db, hold["shipment_id"])
-            if old and (old["locked"] or old["appointment_status"] != "CONFIRMED"):
+            if old and (old["locked"] or old["appointment_status"] not in REPLACEABLE_STATUSES):
                 return {"code": "SLOT_CONFLICT", "reason_codes": ["APPOINTMENT_PROTECTED"]}
             if old:
                 return {"code": "APPROVAL_REQUIRED", "shipment_id": hold["shipment_id"],
@@ -150,7 +151,10 @@ def confirm_hold(hold_id: str, idempotency_key: str, principal: Principal) -> di
                 db, hold["shipment_id"], hold["slot_id"], old, "DRIVER_CHAT", "AUTO-" + hold_id, now,
             )
             db.execute("UPDATE slot_holds SET status='CONFIRMED',updated_at=? WHERE hold_id=?", (now, hold_id))
-            return {"code": "CONFIRMED", "appointment": appointment}
+            case_id = resolve_case(db, hold["shipment_id"], principal.subject,
+                                   f"The driver booked appointment {appointment['appointment_id']}. "
+                                   "This case is resolved.", now)
+            return {"code": "CONFIRMED", "appointment": appointment, "resolved_case_id": case_id}
     except sqlite3.IntegrityError:
         return {"code": "SLOT_CONFLICT", "message": "Another request won this capacity"}
 

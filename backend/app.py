@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -8,8 +9,8 @@ from fastapi import FastAPI, HTTPException, Request
 from .agent import respond
 from .auth import PrincipalDep, issue_demo_token
 from .config import settings
-from .cases import add_message, bind_conversation, get_or_create_case
-from .db import migrate, write_transaction
+from .cases import add_message, bind_conversation, get_or_create_case, open_case_for
+from .db import connect, driver_session_id, ensure_runtime_db, migrate, write_transaction
 from .models import ChatRequest, ConfirmRequest, DemoTokenRequest, HoldRequest
 from .observability import event, new_trace_id
 from .operations_api import link_case, router as operations_router
@@ -22,6 +23,7 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    ensure_runtime_db()
     migrate()
     yield
 
@@ -73,23 +75,68 @@ def demo_token(body: DemoTokenRequest):
 
 @app.post("/chat")
 def chat(body: ChatRequest, principal: PrincipalDep, request: Request):
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(422, "Message cannot be blank")
+    if principal.role == "driver":
+        if not principal.driver_id:
+            raise HTTPException(403, "Driver identity is missing")
+        session_id = driver_session_id(principal.driver_id)
+    elif body.session_id:
+        session_id = body.session_id
+    else:
+        raise HTTPException(422, "session_id is required")
     with write_transaction() as db:
-        bind_conversation(db, body.session_id, principal)
-    result = respond(body.message.strip(), body.session_id, body.request_id,
-                     principal, request.state.trace_id)
+        bind_conversation(db, session_id, principal)
+    result = respond(message, session_id, body.request_id, principal,
+                     request.state.trace_id, body.shipment_id)
     steps = result.get("steps", [])
     outcome = steps[-1]["result"] if steps else {}
-    if principal.role == "driver" and outcome.get("code") == "NO_FEASIBLE_SLOT":
-        with write_transaction() as db:
-            now = datetime.now(timezone.utc)
-            shipment_id = outcome["shipment_id"]
+    shipment_id = result.get("shipment_id")
+    if principal.role != "driver" or not shipment_id:
+        return result
+    with write_transaction() as db:
+        now = datetime.now(timezone.utc)
+        case = open_case_for(db, shipment_id)
+        if not case and outcome.get("code") == "NO_FEASIBLE_SLOT":
             snapshot = load_snapshot(db, shipment_id, now)
+            # No safe slot: hand off to operations. The case's own system message tells the driver.
             case = get_or_create_case(db, shipment_id, principal, snapshot, outcome.get("reason_codes", []))
-            case_id = case["case_id"]
-            link_case(db, case_id, body.session_id, principal)
-            add_message(db, case_id, principal.subject, "driver", body.request_id, body.message.strip(), now.isoformat())
-        result.update(case_id=case_id, answer=f"Operations case {case_id} is open. No replacement has been confirmed.")
+        if case:
+            # Mirror the turn into the case so the coordinator reads the whole conversation.
+            # "chat:" request IDs are already in the driver's own history, so the driver
+            # timeline skips them.
+            link_case(db, case["case_id"], session_id, principal)
+            add_message(db, case["case_id"], principal.subject, "driver",
+                        f"chat:{body.request_id}", message, now.isoformat())
+            add_message(db, case["case_id"], "setuhaul", "system",
+                        f"chat:{body.request_id}:reply", result["answer"], now.isoformat())
+            result["case_id"] = case["case_id"]
     return result
+
+
+@app.get("/driver/conversation")
+def driver_conversation(principal: PrincipalDep):
+    """The driver's whole conversation: their messages, assistant replies and coordinator replies."""
+    if principal.role != "driver" or not principal.driver_id:
+        raise HTTPException(403, "Only drivers have a driver conversation")
+    session_id = driver_session_id(principal.driver_id)
+    with connect() as db:
+        rows = [{"author": "driver" if r["role"] == "human" else "assistant",
+                 "message": json.loads(r["content_json"]), "created_at": r["created_at"],
+                 "shipment_id": None, "case_id": None}
+                for r in db.execute(
+                    "SELECT role,content_json,created_at FROM conversation_history "
+                    "WHERE session_id=? AND role IN ('human','ai') ORDER BY sequence_no", (session_id,))]
+        rows += [{"author": r["author_type"], "message": r["message"], "created_at": r["created_at"],
+                  "shipment_id": r["shipment_id"], "case_id": r["case_id"]}
+                 for r in db.execute(
+                     "SELECT m.author_type,m.message,m.created_at,c.shipment_id,c.case_id "
+                     "FROM case_messages m JOIN operations_cases c USING(case_id) "
+                     "JOIN shipments s ON s.shipment_id=c.shipment_id "
+                     "WHERE s.driver_id=? AND m.request_id NOT LIKE 'chat:%' ORDER BY m.sequence",
+                     (principal.driver_id,))]
+    return sorted(rows, key=lambda row: row["created_at"])
 
 
 @app.get("/shipments/{shipment_id}/slots")

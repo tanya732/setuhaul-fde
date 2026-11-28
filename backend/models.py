@@ -4,8 +4,11 @@ from pydantic import BaseModel, ConfigDict, Field
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: str = Field(min_length=1, max_length=4000)
-    session_id: str = Field(min_length=8, max_length=128)
     request_id: str = Field(min_length=8, max_length=128)
+    # The shipment selected in the driver app, so drivers needn't type IDs.
+    shipment_id: str | None = Field(default=None, max_length=64)
+    # Ignored for drivers, whose conversation is keyed by driver ID.
+    session_id: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class HoldRequest(BaseModel):

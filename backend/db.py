@@ -1,22 +1,48 @@
 import json
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import ROOT, settings
+from .config import PROTECTED_DBS, ROOT, RUNTIME_DB, SNAPSHOT_DB, settings
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class ProtectedDatabaseError(RuntimeError):
+    pass
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    db = sqlite3.connect(path or settings().db_path, timeout=10, isolation_level=None)
+    target = Path(path or settings().db_path).resolve()
+    if target in {protected.resolve() for protected in PROTECTED_DBS}:
+        raise ProtectedDatabaseError(
+            f"{target} is the supplied snapshot and must not be modified. "
+            "Point SETUHAUL_DB_PATH at a working copy, or leave it unset to use "
+            f"{RUNTIME_DB.relative_to(ROOT)}."
+        )
+    db = sqlite3.connect(target, timeout=10, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA busy_timeout=10000")
     return db
+
+
+def ensure_runtime_db(path: Path | None = None) -> Path:
+    """Create the working copy from the supplied snapshot the first time the app runs."""
+    target = Path(path or settings().db_path)
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SNAPSHOT_DB, target)
+    return target
+
+
+def driver_session_id(driver_id: str) -> str:
+    """Every driver has one persistent conversation, keyed by driver ID."""
+    return f"driver:{driver_id}"
 
 
 def migrate(path: Path | None = None) -> None:

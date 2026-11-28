@@ -57,6 +57,11 @@ def load_snapshot(db, shipment_id: str, now: datetime) -> SchedulingSnapshot | N
                               now, policy, slots, closures, rules, days, confidence, has_coverage)
 
 
+# Bookings a driver may ask to replace. Either one needs coordinator approval to change;
+# anything else (in progress, completed, cancelled) is protected.
+REPLACEABLE_STATUSES = frozenset({"CONFIRMED", "PENDING_CONFIRMATION"})
+
+
 def current_appointment(db, shipment_id: str) -> dict | None:
     return row_dict(db.execute(
         "SELECT a.*, l.appointment_id IS NOT NULL AS locked FROM appointments a "

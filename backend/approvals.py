@@ -8,11 +8,11 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from .auth import Principal, require_coordinator
-from .cases import add_message, audit, get_or_create_case
+from .cases import add_message, audit, get_or_create_case, resolve_case
 from .config import settings
 from .db import row_dict
 from .scheduling import URGENCIES, aware, evaluate_slot, rank_slots
-from .scheduling_store import current_appointment, load_snapshot, replace_appointment
+from .scheduling_store import REPLACEABLE_STATUSES, current_appointment, load_snapshot, replace_appointment
 
 
 def slot_by_id(snapshot, slot_id):
@@ -21,7 +21,7 @@ def slot_by_id(snapshot, slot_id):
 
 def protected(snapshot, appointment):
     return bool(appointment and (
-        appointment["locked"] or appointment["appointment_status"] != "CONFIRMED"
+        appointment["locked"] or appointment["appointment_status"] not in REPLACEABLE_STATUSES
         or snapshot.shipment["current_status"] in {"IN_DOCK", "COMPLETED", "CANCELLED"}
     ))
 
@@ -243,3 +243,5 @@ def commit_moves(db, proposal, principal, validated, now):
         add_message(db, case["case_id"], "setuhaul", "system", f"{proposal_id}-booking",
                     f"Appointment {appointment['appointment_id']} is confirmed for "
                     f"{local:%d %b %Y, %H:%M %Z} at dock {slot['dock_code']}.", now)
+        resolve_case(db, shipment_id, principal.subject,
+                     "Your new appointment is confirmed and this case is resolved.", now)

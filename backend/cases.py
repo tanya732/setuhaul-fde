@@ -1,15 +1,15 @@
 """Durable handoffs and case conversations."""
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
 from .auth import Principal, require_coordinator
-from .db import row_dict
+from .db import driver_session_id, row_dict, write_transaction
 from .scheduling import SchedulingSnapshot, aware, evaluate_slot
-from .scheduling_store import current_appointment
+from .scheduling_store import current_appointment, load_snapshot
 
 
 def audit(db, facility_id: str, actor: str, action: str, reference: str, details: dict, now: str) -> None:
@@ -45,8 +45,29 @@ def bind_conversation(db, session_id: str, principal: Principal) -> None:
     owner = db.execute(
         "SELECT actor_subject,driver_id,role FROM conversation_owners WHERE session_id=?", (session_id,)
     ).fetchone()
-    if tuple(owner) != identity:
+    if principal.role == "driver":
+        # A driver's conversation belongs to the driver ID, whichever sign-in they used.
+        if (owner["role"], owner["driver_id"]) != ("driver", principal.driver_id):
+            raise HTTPException(403, "Conversation belongs to another user")
+    elif tuple(owner) != identity:
         raise HTTPException(403, "Conversation belongs to another user")
+
+
+def open_case_for(db, shipment_id: str) -> dict | None:
+    return row_dict(db.execute(
+        "SELECT * FROM operations_cases WHERE shipment_id=? AND status='OPEN'", (shipment_id,)
+    ).fetchone())
+
+
+def resolve_case(db, shipment_id: str, actor: str, note: str, now: str) -> str | None:
+    """Close the shipment's open case, if any, and tell the driver why."""
+    case = open_case_for(db, shipment_id)
+    if not case:
+        return None
+    db.execute("UPDATE operations_cases SET status='RESOLVED' WHERE case_id=?", (case["case_id"],))
+    add_message(db, case["case_id"], "setuhaul", "system", f"resolved-{case['case_id']}", note, now)
+    audit(db, case["facility_id"], actor, "CASE_RESOLVED", case["case_id"], {"note": note}, now)
+    return case["case_id"]
 
 
 def get_case(db, case_id: str, principal: Principal, *, coordinator_only: bool = False) -> dict:
@@ -130,3 +151,27 @@ def get_or_create_case(db, shipment_id: str, principal: Principal, snapshot: Sch
                 f"Next update due {due.astimezone(timezone):%d %b, %H:%M %Z}.", now)
     audit(db, facility_id, principal.subject, "CASE_OPENED", case_id, {"reason_codes": reason_codes}, now)
     return dict(db.execute("SELECT * FROM operations_cases WHERE case_id=?", (case_id,)).fetchone())
+
+
+def report_driver_problem(shipment_id: str, principal: Principal, summary: str) -> dict:
+    """Open (or reuse) the shipment's operations case when a driver reports a problem.
+
+    The driver's own words are mirrored into the case by /chat; the summary gives the
+    coordinator a one-line version of what happened.
+    """
+    with write_transaction() as db:
+        now = datetime.now(timezone.utc)
+        snapshot = load_snapshot(db, shipment_id, now)
+        if snapshot is None:
+            return {"code": "NOT_FOUND", "message": "Shipment not found"}
+        existing = open_case_for(db, shipment_id)
+        case = get_or_create_case(db, shipment_id, principal, snapshot, ["DRIVER_REPORTED_PROBLEM"])
+        if principal.role == "driver":
+            session_id = driver_session_id(principal.driver_id)
+            bind_conversation(db, session_id, principal)
+            db.execute("INSERT OR IGNORE INTO case_conversations VALUES (?,?)", (case["case_id"], session_id))
+        summary = " ".join(summary.split())[:500]
+        if summary:
+            add_message(db, case["case_id"], "setuhaul", "system", f"chat:summary:{uuid4().hex}",
+                        f"Driver report: {summary}", now.isoformat())
+        return {"code": "CASE_OPEN", "case_id": case["case_id"], "new_case": existing is None}

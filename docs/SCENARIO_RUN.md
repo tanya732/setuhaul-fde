@@ -39,7 +39,7 @@ Start each frontend in its own terminal from the same project root.
    ```
 
 3. At http://localhost:8502, connect the demo coordinator for **FAC-JAI-01**.
-   In **Approvals**, select the pending request. Check the simulated alert
+   **Needs attention** lists the case with its pending request first. Check the simulated alert
    status, the two windows, and the deadlines. Expand **Linked case and
    messages**, claim the case, and ask the driver to verify the delay.
 4. Use **Refresh updates** in the driver chat and reply. Refresh the

@@ -1,9 +1,12 @@
+import sys
 import uuid
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import streamlit as st
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # works with `streamlit run` from anywhere
 
+import streamlit as st
 
 from frontend.api import RequestError, request
 from frontend.sign_in import show_sign_in
@@ -35,7 +38,6 @@ st.markdown("""
 
 account = show_sign_in("driver")
 state = st.session_state
-state.setdefault("messages", [])
 state.setdefault("workflows", {})
 
 
@@ -65,7 +67,7 @@ def find_options(shipment_id, workflow):
 
 
 def ask_operations(shipment_id, slot_id=None):
-    case = request("POST", f"/shipments/{shipment_id}/cases", json={"session_id": state.session_id})
+    case = request("POST", f"/shipments/{shipment_id}/cases", json={})
     proposal = request("POST", f'/cases/{case["case_id"]}/proposals', json={"slot_id": slot_id})
     state.workflows[shipment_id]["notice"] = (
         f'Request {proposal["proposal_id"]} is awaiting coordinator approval.'
@@ -162,22 +164,6 @@ def show_scheduler(shipment_id, workflow, needs_approval):
                 st.rerun()
 
 
-def chat_answer(result):
-    answer = result["answer"]
-    if answer != "I found the current operational information. Review the structured result below.":
-        return answer
-    for step in reversed(result.get("steps", [])):
-        data = step["result"]
-        if step["tool"] == "identify_active_shipments":
-            return ("Choose the affected shipment above. Use Find later slots to check windows against "
-                    "the ETA on file. If that ETA has changed, contact dispatch before booking.")
-        if step["tool"] == "find_feasible_slots" and data.get("options"):
-            return "Available windows at the time of the search:\n\n" + "\n".join(
-                f'- {window(slot)} · Dock {slot["dock_id"]}' for slot in data["options"]
-            ) + "\n\nUse Find later slots above to refresh and hold a window."
-    return answer
-
-
 try:
     shipments = request("GET", "/shipments").get("shipments", [])
 except RequestError as exc:
@@ -213,43 +199,33 @@ with scheduling:
         except RequestError as exc:
             st.error(str(exc))
 
-with st.expander("Driver chat", expanded=True):
-    st.caption("Describe what happened or ask about later windows. Use the appointment panel to book.")
-    for item in state.messages:
-        with st.chat_message(item["role"]):
-            st.write(item["content"])
-    case = None
+AUTHOR = {"driver": ("user", None), "assistant": ("assistant", "SetuHaul assistant"),
+          "coordinator": ("assistant", "Operations coordinator"), "system": ("assistant", "SetuHaul")}
+
+with st.container(border=True):
+    st.subheader("Chat")
+    st.caption("Tell us what happened or ask about later windows. "
+               "If operations is handling your shipment, the coordinator sees this chat too.")
     try:
-        cases = request("GET", f"/shipments/{shipment_id}/cases")
-        case = next((item for item in cases if item["status"] == "OPEN"), None)
-        if case:
-            st.caption(f'Operations case {case["case_id"]} · Next update due {timestamp(case["next_update_at"])}')
-            st.button("Refresh updates", key=f'refresh-{case["case_id"]}')
-            for item in request("GET", f'/cases/{case["case_id"]}/messages'):
-                with st.chat_message("user" if item["author_type"] == "driver" else "assistant"):
-                    if item["author_type"] != "driver":
-                        st.caption("Operations coordinator" if item["author_type"] == "coordinator" else "SetuHaul")
-                    st.write(item["message"])
+        open_case = next((item for item in request("GET", f"/shipments/{shipment_id}/cases")
+                          if item["status"] == "OPEN"), None)
+        if open_case:
+            st.info(f'Operations case {open_case["case_id"]} is open for {shipment_id}. '
+                    f'Next update due {timestamp(open_case["next_update_at"])}.')
+            st.button("Refresh updates", key=f'refresh-{open_case["case_id"]}')
+        for item in request("GET", "/driver/conversation"):
+            role, name = AUTHOR.get(item["author"], ("assistant", "SetuHaul"))
+            with st.chat_message(role):
+                if name:
+                    st.caption(name)
+                st.write(item["message"])
     except RequestError as exc:
         st.error(str(exc))
-    if prompt := st.chat_input("Message operations" if case else "Describe the delay or ask a question",
-                               max_chars=4000):
+    if prompt := st.chat_input("Describe the delay or ask a question", max_chars=4000):
         try:
-            request_id = str(uuid.uuid4())
-            if case:
-                request("POST", f'/cases/{case["case_id"]}/messages',
-                        json={"message": prompt, "request_id": request_id})
-                st.rerun()
-            result = request("POST", "/chat", json={
-                "message": prompt, "session_id": state.session_id, "request_id": request_id,
+            request("POST", "/chat", json={
+                "message": prompt, "request_id": str(uuid.uuid4()), "shipment_id": shipment_id,
             })
-            if result.get("case_id"):
-                st.rerun()
-            user_message = {"role": "user", "content": prompt}
-            reply = {"role": "assistant", "content": chat_answer(result)}
-            state.messages.extend([user_message, reply])
-            for item in (user_message, reply):
-                with st.chat_message(item["role"]):
-                    st.write(item["content"])
+            st.rerun()
         except RequestError as exc:
             st.error(str(exc))

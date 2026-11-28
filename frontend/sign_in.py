@@ -56,10 +56,18 @@ def show_sign_in(role):
         if demo_enabled is None:
             st.error("The running FastAPI server predates demo sign-in. Restart it from this project, then refresh.")
             st.stop()
-        if not demo_enabled:
-            st.info("This server has demo sign-in disabled. Use an issued access token.")
-        method = st.radio("Sign-in method", ("Demo account", "Access token"),
-                          horizontal=True) if demo_enabled else "Access token"
+        if role == "driver":
+            # Nothing issues driver tokens in this prototype, so drivers only get demo sign-in.
+            # A real deployment would use phone-number sign-in through an identity provider.
+            if not demo_enabled:
+                st.info("Driver sign-in needs demo mode in this prototype (SETUHAUL_AUTH_MODE=demo).")
+                st.stop()
+            method = "Demo account"
+        else:
+            if not demo_enabled:
+                st.info("This server has demo sign-in disabled. Use an issued access token.")
+            method = st.radio("Sign-in method", ("Demo account", "Access token"),
+                              horizontal=True) if demo_enabled else "Access token"
         with st.form(f"{role}-sign-in"):
             if method == "Demo account":
                 account_id = st.selectbox("Driver ID" if role == "driver" else "Assigned facility",

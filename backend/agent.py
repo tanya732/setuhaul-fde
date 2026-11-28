@@ -1,7 +1,9 @@
 import json
 import os
 import re
+from datetime import datetime
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
@@ -9,18 +11,59 @@ from langchain_openai import ChatOpenAI
 
 from . import tools as operations
 from .auth import Principal
+from .cases import open_case_for, report_driver_problem
 from .config import settings
-from .db import append_history, audit_tool, load_history
+from .db import append_history, audit_tool, connect, load_history
 from .observability import event, span
 
 
-SYSTEM_PROMPT = """You are SetuHaul's driver exception assistant.
-Be concise and operationally precise. Use tools for shipment, ETA, capacity and booking facts.
-Never call an option booked: OFFERED is revocable, HELD is temporary, and only CONFIRMED is final.
-Ask only for missing facts. The database and deterministic tools decide feasibility and allocation.
-If a tool reports a conflict or no feasible slot, explain it truthfully and offer a safe next action.
-Never invent a slot, policy, ETA, confirmation, penalty or safety decision.
+IST = ZoneInfo("Asia/Kolkata")
+
+SYSTEM_PROMPT = """You are SetuHaul's driver exception assistant. You talk to truck drivers
+who are running late or have a problem on the way to a warehouse dock.
+
+How to work:
+- Be brief and plain. Drivers read this on a phone, often in a hurry.
+- Use tools for every shipment, ETA, slot and booking fact. Never invent a slot, ETA,
+  policy, confirmation, penalty or safety decision.
+- When the driver reports a delay, breakdown, accident, closure or any other problem,
+  call report_problem first so the operations team sees it, then look for options.
+- If it is unclear which shipment the driver means, ask. Do not guess.
+- Ask only for facts you cannot look up: what happened, whether it is fixed, the
+  earliest time they can realistically arrive, and the latest time they can finish.
+- Slots you list are options, not bookings. HELD is temporary. Only CONFIRMED is final.
+- Pass earliest_ts with a timezone offset, for example 2026-08-04T19:00:00+05:30.
+- If a tool reports a conflict or no feasible slot, say so truthfully and offer the next
+  safe step. An operations coordinator handles no-slot cases, safety and disputes.
 """
+
+# Words that mean the driver is reporting a problem rather than just asking a question.
+CONCERN = re.compile(
+    r"\b(late|delay\w*|break\s?down|broke\w*|tyre|tire|puncture\w*|accident|crash\w*|stuck|"
+    r"traffic|jam|flood\w*|rain\w*|landslide|closed|closure|blocked|strike|police|sick|ill|"
+    r"injur\w*|hurt|emergency|reefer|temperature|missed|repair\w*|won'?t make|can'?t make|cannot make)\b",
+    re.IGNORECASE,
+)
+
+
+def local_window(slot: dict) -> str:
+    start = datetime.fromisoformat(slot["slot_start_ts"]).astimezone(IST)
+    end = datetime.fromisoformat(slot["slot_end_ts"]).astimezone(IST)
+    return f"{start:%d %b, %H:%M}–{end:%H:%M} IST"
+
+
+def readable(code: str) -> str:
+    return {
+        "ARRIVAL_UNVERIFIED": "your arrival time isn't confirmed yet",
+        "BEFORE_ARRIVAL": "the open windows start before you can arrive",
+        "INCOMPATIBLE_DOCK": "no compatible dock is free",
+        "REFRIGERATION_REQUIRED": "the load needs a refrigerated dock",
+        "SLOT_OCCUPIED": "the compatible windows are already booked",
+        "SLOT_HELD": "another driver is holding the remaining window",
+        "OUTSIDE_OPERATING_HOURS": "the facility is closed at those times",
+        "MISSES_UNLOAD_DEADLINE": "unloading would finish after the load's deadline",
+        "SCHEDULE_UNVERIFIED": "the warehouse hasn't published those days yet",
+    }.get(code, code.lower().replace("_", " "))
 
 
 def create_tools(principal: Principal):
@@ -33,6 +76,15 @@ def create_tools(principal: Principal):
     def get_shipment(shipment_id: str) -> dict:
         """Get trusted shipment, driver, facility and ETA context."""
         return operations.shipment_context(shipment_id, principal)
+
+    @tool
+    def report_problem(shipment_id: str, summary: str) -> dict:
+        """Tell the operations team about a delay, breakdown, accident or other problem.
+
+        Opens or reuses the shipment's operations case. `summary` is one plain sentence
+        such as "Tyre burst near Neemrana, about 90 minutes late, repair under way".
+        """
+        return report_driver_problem(shipment_id, principal, summary)
 
     @tool
     def find_feasible_slots(shipment_id: str, earliest_ts: str | None = None) -> dict:
@@ -54,7 +106,7 @@ def create_tools(principal: Principal):
         """Release an unused active hold."""
         return operations.release_hold(hold_id, principal)
 
-    return [identify_active_shipments, get_shipment, find_feasible_slots,
+    return [identify_active_shipments, get_shipment, report_problem, find_feasible_slots,
             hold_slot, confirm_hold, release_hold]
 
 
@@ -82,8 +134,25 @@ def _execute(tool_map, call, principal, session_id, trace_id):
     return result
 
 
-def llm_turn(message: str, session_id: str, request_id: str,
-             principal: Principal, trace_id: str) -> dict:
+def _context(principal: Principal, shipment_id: str | None) -> str:
+    lines = [f"Signed-in driver: {principal.driver_id}." if principal.driver_id else ""]
+    if shipment_id:
+        lines.append(f"The driver has shipment {shipment_id} selected in the app.")
+        with connect() as db:
+            case = open_case_for(db, shipment_id)
+        if case:
+            lines.append(f"Operations case {case['case_id']} is open for {shipment_id}; "
+                         "the coordinator can read this conversation.")
+    return "\n".join(line for line in lines if line)
+
+
+def _case_from(steps: list[dict]) -> str | None:
+    return next((s["result"].get("case_id") for s in reversed(steps)
+                 if s["tool"] == "report_problem" and s["result"].get("code") == "CASE_OPEN"), None)
+
+
+def llm_turn(message: str, session_id: str, request_id: str, principal: Principal,
+             trace_id: str, shipment_id: str | None = None) -> dict:
     available = {t.name: t for t in create_tools(principal)}
     history = []
     for item in load_history(session_id):
@@ -91,7 +160,9 @@ def llm_turn(message: str, session_id: str, request_id: str,
             history.append(HumanMessage(content=item["content"]))
         elif item["role"] == "ai":
             history.append(AIMessage(content=item["content"]))
-    messages = [SystemMessage(content=SYSTEM_PROMPT), *history, HumanMessage(content=message)]
+    append_history(session_id, "human", message)
+    system = SYSTEM_PROMPT + "\n" + _context(principal, shipment_id)
+    messages = [SystemMessage(content=system), *history, HumanMessage(content=message)]
     steps = []
     bound = model().bind_tools(list(available.values()))
     for round_no in range(8):
@@ -100,59 +171,101 @@ def llm_turn(message: str, session_id: str, request_id: str,
         messages.append(response)
         if not response.tool_calls:
             answer = str(response.content)
-            append_history(session_id, "human", message)
             append_history(session_id, "ai", answer)
-            return {"answer": answer, "steps": steps, "trace_id": trace_id}
+            acted_on = next((s["arguments"].get("shipment_id") for s in reversed(steps)
+                             if s["arguments"].get("shipment_id")), shipment_id)
+            return {"answer": answer, "steps": steps, "trace_id": trace_id,
+                    "shipment_id": acted_on, "case_id": _case_from(steps)}
         for call in response.tool_calls:
             result = _execute(available, call, principal, session_id, trace_id)
             steps.append({"tool": call["name"], "arguments": call["args"], "result": result})
             messages.append(ToolMessage(content=json.dumps(result, default=str), tool_call_id=call["id"]))
-    raise RuntimeError("Agent exceeded the eight-round tool-loop limit")
+    answer = ("I couldn't finish that request. Please try again, or ask operations to review "
+              "your shipment from the appointment panel.")
+    append_history(session_id, "ai", answer)
+    return {"answer": answer, "steps": steps, "trace_id": trace_id, "shipment_id": shipment_id,
+            "case_id": _case_from(steps)}
 
 
-def deterministic_turn(message: str, session_id: str, request_id: str,
-                       principal: Principal, trace_id: str) -> dict:
-    """Offline demonstration path; all operational results still come from tools."""
+def _slots_answer(shipment_id: str, result: dict) -> str:
+    if result.get("options"):
+        lines = "\n".join(f"- {local_window(slot)} · Dock {slot.get('dock_code') or slot['dock_id']}"
+                          for slot in result["options"])
+        return (f"These receiving windows fit {shipment_id} right now:\n\n{lines}\n\n"
+                "They are options, not bookings. Hold one in the appointment panel to reserve it.")
+    if result.get("code") == "NO_FEASIBLE_SLOT":
+        reasons = ", ".join(readable(code) for code in result.get("reason_codes", [])[:3])
+        return (f"I couldn't find a safe window for {shipment_id} right now"
+                + (f" ({reasons})" if reasons else "") + ".")
+    return result.get("message", "I couldn't check windows for that shipment.")
+
+
+def deterministic_turn(message: str, session_id: str, request_id: str, principal: Principal,
+                       trace_id: str, shipment_id: str | None = None) -> dict:
+    """Offline mode: a keyword router over the same tools. Free and repeatable, but it can't
+    interpret free text the way the LLM mode can."""
+    append_history(session_id, "human", message)
     upper = message.upper()
-    shipment = next(iter(re.findall(r"SHP\d+", upper)), None)
+    mentioned = next(iter(re.findall(r"SHP\d+", upper)), None)
     slot = next(iter(re.findall(r"SLOT[-A-Z0-9]+", upper)), None)
     hold = next(iter(re.findall(r"HLD-[A-Z0-9]+", upper)), None)
+    shipment = mentioned or shipment_id
     steps = []
+
+    def run(action, arguments, call):
+        result = call()
+        audit_tool(trace_id, session_id, principal, action, {"message": message, **arguments}, result)
+        steps.append({"tool": action, "arguments": arguments, "result": result})
+        return result
+
     if "CONFIRM" in upper and hold:
-        result = operations.confirm_hold(hold, request_id, principal)
-        action = "confirm_hold"
+        result = run("confirm_hold", {"hold_id": hold},
+                     lambda: operations.confirm_hold(hold, request_id, principal))
+        answer = {
+            "CONFIRMED": "Your new appointment is confirmed.",
+            "IDEMPOTENT_REPLAY": "That appointment was already confirmed.",
+            "APPROVAL_REQUIRED": "You already have a booking, so a coordinator must approve this change.",
+        }.get(result["code"], "That hold is no longer available. Search again for another window.")
     elif "RELEASE" in upper and hold:
-        result = operations.release_hold(hold, principal)
-        action = "release_hold"
+        run("release_hold", {"hold_id": hold}, lambda: operations.release_hold(hold, principal))
+        answer = "The hold is released."
     elif "HOLD" in upper and shipment and slot:
-        result = operations.hold_slot(shipment, slot, request_id, principal)
-        action = "hold_slot"
-    elif shipment:
-        result = operations.find_feasible_slots(shipment, principal)
-        action = "find_feasible_slots"
+        result = run("hold_slot", {"shipment_id": shipment, "slot_id": slot},
+                     lambda: operations.hold_slot(shipment, slot, request_id, principal))
+        answer = ("The window is held for a few minutes. It isn't booked until you confirm."
+                  if result["code"] == "HELD" else "That window was taken or is no longer safe. I have not promised it.")
     else:
-        result = operations.active_shipments(principal)
-        action = "identify_active_shipments"
-    args = {"message": message, "request_id": request_id}
-    audit_tool(trace_id, session_id, principal, action, args, result)
-    steps.append({"tool": action, "result": result})
-    answers = {
-        "OK": "I found the current operational information. Review the structured result below.",
-        "NO_FEASIBLE_SLOT": "I could not find a safe compatible slot. An operations coordinator should review this case.",
-        "HELD": "The slot is held temporarily. It is not final until confirmation succeeds.",
-        "CONFIRMED": "The replacement appointment is confirmed in the system of record.",
-        "SLOT_CONFLICT": "That capacity was taken or became infeasible. I have not promised the slot.",
-    }
-    answer = answers.get(result.get("code"), result.get("message", "The request was processed."))
-    append_history(session_id, "human", message)
+        if not shipment:
+            active = run("identify_active_shipments", {}, lambda: operations.active_shipments(principal))
+            listed = active.get("shipments", [])
+            if len(listed) == 1:
+                shipment = listed[0]["shipment_id"]
+            elif not listed:
+                answer = "I can't find an active shipment for you. Please contact dispatch."
+            else:
+                names = " and ".join(item["shipment_id"] for item in listed)
+                answer = (f"You have {len(listed)} active shipments: {names}. "
+                          "Which one is this about? Select it above or reply with the shipment ID.")
+        if shipment:
+            parts = []
+            if CONCERN.search(message):
+                report = run("report_problem", {"shipment_id": shipment},
+                             lambda: report_driver_problem(shipment, principal, message))
+                if report.get("code") == "CASE_OPEN":
+                    parts.append(f"I've shared this with the operations team (case {report['case_id']}). "
+                                 "A coordinator can see this conversation.")
+            result = run("find_feasible_slots", {"shipment_id": shipment},
+                         lambda: operations.find_feasible_slots(shipment, principal))
+            parts.append(_slots_answer(shipment, result))
+            answer = "\n\n".join(parts)
     append_history(session_id, "ai", answer)
-    return {"answer": answer, "steps": steps, "trace_id": trace_id}
+    return {"answer": answer, "steps": steps, "trace_id": trace_id, "shipment_id": shipment,
+            "case_id": _case_from(steps)}
 
 
-def respond(message: str, session_id: str, request_id: str,
-            principal: Principal, trace_id: str) -> dict:
+def respond(message: str, session_id: str, request_id: str, principal: Principal,
+            trace_id: str, shipment_id: str | None = None) -> dict:
     event("agent.turn", trace_id, session_id=session_id, actor_role=principal.role)
     if settings().agent_mode == "llm":
-        return llm_turn(message, session_id, request_id, principal, trace_id)
-    return deterministic_turn(message, session_id, request_id, principal, trace_id)
-
+        return llm_turn(message, session_id, request_id, principal, trace_id, shipment_id)
+    return deterministic_turn(message, session_id, request_id, principal, trace_id, shipment_id)

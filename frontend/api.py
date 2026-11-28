@@ -3,10 +3,14 @@ import os
 import time
 import uuid
 
+from pathlib import Path
+
 import httpx
 import streamlit as st
+from dotenv import load_dotenv
 
 
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 API = os.getenv("SETUHAUL_API_URL", "http://127.0.0.1:8080").rstrip("/")
 log = logging.getLogger("setuhaul.frontend")
 
