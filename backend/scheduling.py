@@ -6,6 +6,40 @@ from zoneinfo import ZoneInfo
 
 URGENCIES = ("routine", "time_sensitive", "urgent", "emergency")
 
+# Plain-language reasons shown to drivers and coordinators.
+REASON_TEXT = {
+    "ARRIVAL_UNVERIFIED": "the arrival time isn't confirmed yet",
+    "BEFORE_ARRIVAL": "it starts before the truck can arrive",
+    "INCOMPATIBLE_DOCK": "the dock type doesn't suit this load",
+    "REFRIGERATION_REQUIRED": "the load needs a refrigerated dock",
+    "WEIGHT_EXCEEDS_DOCK_LIMIT": "the load is too heavy for this dock",
+    "HEAVY_DOCK_REQUIRED": "the load needs a heavy dock",
+    "SLOT_OCCUPIED": "it's already booked",
+    "SLOT_HELD": "another driver is holding it",
+    "DOCK_UNAVAILABLE": "the slot or dock is blocked",
+    "DOCK_CLOSED": "the dock is closed or under maintenance",
+    "GATE_CLOSED": "the gate is closed",
+    "FACILITY_CLOSED": "the facility is closed",
+    "FACILITY_UNAVAILABLE": "the facility isn't receiving",
+    "OUTSIDE_OPERATING_HOURS": "it's outside receiving hours",
+    "AFTER_LAST_START": "it starts after the last allowed start time",
+    "UNLOAD_EXCEEDS_SLOT": "unloading takes longer than the window",
+    "MISSES_UNLOAD_DEADLINE": "unloading would finish after the load's deadline",
+    "DEADLINE_UNVERIFIED": "the load's unload deadline isn't verified",
+    "SCHEDULE_UNVERIFIED": "the warehouse hasn't confirmed that day's schedule",
+    "HANDLING_REQUIRES_REVIEW": "special handling needs a person to check",
+    "SHIPMENT_NOT_SCHEDULABLE": "the shipment can't be scheduled in its current state",
+    "SLOT_UNAVAILABLE": "the slot no longer exists",
+    "APPOINTMENT_PROTECTED": "the current booking is in progress or locked and can't be moved",
+}
+# Reasons that rule out a whole dock for this load, whatever the time.
+DOCK_FIT_REASONS = frozenset({"INCOMPATIBLE_DOCK", "REFRIGERATION_REQUIRED",
+                              "WEIGHT_EXCEEDS_DOCK_LIMIT", "HEAVY_DOCK_REQUIRED"})
+
+
+def readable(code: str) -> str:
+    return REASON_TEXT.get(code, code.lower().replace("_", " "))
+
 
 def aware(value: str) -> datetime:
     result = datetime.fromisoformat(value)

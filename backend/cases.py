@@ -65,6 +65,12 @@ def resolve_case(db, shipment_id: str, actor: str, note: str, now: str) -> str |
     if not case:
         return None
     db.execute("UPDATE operations_cases SET status='RESOLVED' WHERE case_id=?", (case["case_id"],))
+    # An offer only makes sense while the case is open.
+    for offer in db.execute("SELECT offer_id,hold_id FROM slot_offers WHERE case_id=? AND status='OFFERED'",
+                            (case["case_id"],)).fetchall():
+        db.execute("UPDATE slot_offers SET status='WITHDRAWN',decided_at=? WHERE offer_id=?", (now, offer["offer_id"]))
+        db.execute("UPDATE slot_holds SET status='RELEASED',updated_at=? WHERE hold_id=? AND status='ACTIVE'",
+                   (now, offer["hold_id"]))
     add_message(db, case["case_id"], "setuhaul", "system", f"resolved-{case['case_id']}", note, now)
     audit(db, case["facility_id"], actor, "CASE_RESOLVED", case["case_id"], {"note": note}, now)
     return case["case_id"]

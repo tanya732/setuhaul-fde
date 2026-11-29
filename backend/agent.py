@@ -14,6 +14,7 @@ from .auth import Principal
 from .cases import open_case_for, report_driver_problem
 from .config import settings
 from .db import append_history, audit_tool, connect, load_history
+from .scheduling import readable
 from .observability import event, span
 
 
@@ -50,20 +51,6 @@ def local_window(slot: dict) -> str:
     start = datetime.fromisoformat(slot["slot_start_ts"]).astimezone(IST)
     end = datetime.fromisoformat(slot["slot_end_ts"]).astimezone(IST)
     return f"{start:%d %b, %H:%M}–{end:%H:%M} IST"
-
-
-def readable(code: str) -> str:
-    return {
-        "ARRIVAL_UNVERIFIED": "your arrival time isn't confirmed yet",
-        "BEFORE_ARRIVAL": "the open windows start before you can arrive",
-        "INCOMPATIBLE_DOCK": "no compatible dock is free",
-        "REFRIGERATION_REQUIRED": "the load needs a refrigerated dock",
-        "SLOT_OCCUPIED": "the compatible windows are already booked",
-        "SLOT_HELD": "another driver is holding the remaining window",
-        "OUTSIDE_OPERATING_HOURS": "the facility is closed at those times",
-        "MISSES_UNLOAD_DEADLINE": "unloading would finish after the load's deadline",
-        "SCHEDULE_UNVERIFIED": "the warehouse hasn't published those days yet",
-    }.get(code, code.lower().replace("_", " "))
 
 
 def create_tools(principal: Principal):

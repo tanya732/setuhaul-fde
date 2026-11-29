@@ -166,9 +166,11 @@ def case_detail(case_id: str, principal: PrincipalDep):
     with connect() as db:
         case = get_case(db, case_id, principal, coordinator_only=True)
         case["evidence"] = json.loads(case.pop("evidence_json"))
+        # Case events, plus shipment events (such as ETA updates) since the case opened.
         case["timeline"] = [dict(row) for row in db.execute(
             "SELECT actor_subject,action,details_json,created_at FROM operations_audit "
-            "WHERE facility_id=? AND reference=? ORDER BY event_id", (case["facility_id"], case_id),
+            "WHERE facility_id=? AND (reference=? OR (reference=? AND created_at>=?)) ORDER BY event_id",
+            (case["facility_id"], case_id, case["shipment_id"], case["created_at"]),
         )]
         return case
 

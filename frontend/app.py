@@ -207,6 +207,21 @@ with st.container(border=True):
     st.caption("Tell us what happened or ask about later windows. "
                "If operations is handling your shipment, the coordinator sees this chat too.")
     try:
+        for offer in request("GET", "/driver/offers"):
+            with st.container(border=True):
+                st.markdown(f'**Operations is holding a slot for {offer["shipment_id"]}**  \n'
+                            f'{offer["window"]} · Dock {offer["dock_code"]}')
+                st.caption(f'Held for you until {timestamp(offer["expires_at"])}. Accept to book it.')
+                accept, decline = st.columns(2)
+                if accept.button("Accept slot", key=f'accept-{offer["offer_id"]}', type="primary"):
+                    result = request("POST", f'/offers/{offer["offer_id"]}/accept',
+                                     json={"request_id": str(uuid.uuid4())})
+                    if result.get("code") in {"CONFIRMED", "IDEMPOTENT_REPLAY"}:
+                        st.rerun()
+                    st.warning("That slot is no longer available. Operations will find another.")
+                if decline.button("Decline", key=f'decline-{offer["offer_id"]}'):
+                    request("POST", f'/offers/{offer["offer_id"]}/decline', json={"request_id": str(uuid.uuid4())})
+                    st.rerun()
         open_case = next((item for item in request("GET", f"/shipments/{shipment_id}/cases")
                           if item["status"] == "OPEN"), None)
         if open_case:

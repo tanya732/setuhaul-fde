@@ -53,6 +53,8 @@ def authorize_shipment(principal: Principal, driver_id: str, facility_id: str) -
         raise HTTPException(403, "Drivers may access only their own shipments")
     if principal.role == "warehouse_planner" and principal.facility_id != facility_id:
         raise HTTPException(403, "Planner is not assigned to this facility")
+    if principal.role == "operations" and principal.facility_id != facility_id:
+        raise HTTPException(403, "Coordinator is not assigned to this facility")
 
 
 

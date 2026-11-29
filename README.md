@@ -82,6 +82,19 @@ restart FastAPI from this checkout and verify that the route is listed at
 `http://127.0.0.1:8080/docs`, or on the server configured in
 `SETUHAUL_API_URL`.
 
+### Coordinator tools
+
+Each open case has six tabs: **Conversation**, **Find a slot**, **Update ETA**, **Add slot**, **Hand-off** and **Timeline**. Every action calls the API, and the API runs the same rule engine as the driver's chat.
+
+1. **Claim case**, then ask the driver what you need in **Conversation**.
+2. **Update ETA**: the form suggests a time from the driver's message ("about 6 hours late" plus the ETA on file). Confirm the source and confidence, then save.
+3. **Find a slot**: the dock board shows every dock and slot, with the slots that fit this load highlighted, and explains why the others don't.
+4. **Add slot**: once the warehouse agrees extra capacity, add the window. Facility contacts are listed.
+5. **Book for driver**, which swaps the booking immediately, or **Offer to driver**, which holds the slot for 15 minutes until the driver taps **Accept slot**. Both re-check the slot in a locked transaction, tell the driver, and resolve the case.
+6. If nothing can be booked, record a **Hand-off** (cold storage, another receiver, dispatch reroute) with the next update time. The case stays open.
+
+Coordinators can only act on shipments at their assigned facility. `tests/test_coordinator_tools.py` replays the DRV015 case (road blocked, about 6 hours late, no refrigerated slot) end to end.
+
 For production, replace local HS256 verification with an OAuth/OIDC provider's JWKS verification. Do not enable `/dev/token` outside demo mode.
 
 ## Concurrency guarantee
