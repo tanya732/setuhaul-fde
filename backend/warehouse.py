@@ -82,6 +82,10 @@ def _public(row: dict, tz: str) -> dict:
     if row.get("suggested_start") and row.get("suggested_end"):
         s, e = aware(row["suggested_start"]).astimezone(ZoneInfo(tz)), aware(row["suggested_end"]).astimezone(ZoneInfo(tz))
         row["suggested_window"] = f"{s:%d %b, %H:%M}–{e:%H:%M} {s:%Z}"
+        # An approved request that carries another time means the planner approved that time, not the one asked for.
+        row["approved_other_time"] = row["status"] == "APPROVED"
+        if row["approved_other_time"]:
+            row["approved_window"] = row["suggested_window"]
     return row
 
 
@@ -173,7 +177,8 @@ def planner_requests(principal: PrincipalDep, status: str | None = None):
 
 
 class PlannerDecision(BaseModel):
-    decision: Literal["approve", "reject"]
+    # "approve_other_time" approves the time in suggested_start/suggested_end instead of the one asked for.
+    decision: Literal["approve", "approve_other_time", "reject"]
     reason: str = Field(min_length=1, max_length=1000)
     suggested_start: AwareDatetime | None = None
     suggested_end: AwareDatetime | None = None
@@ -185,6 +190,10 @@ def decide_capacity(request_id: str, body: PlannerDecision, principal: Principal
         raise HTTPException(422, "Enter a reason")
     if bool(body.suggested_start) != bool(body.suggested_end):
         raise HTTPException(422, "Give both the start and end of the suggested time")
+    if body.decision == "approve_other_time" and not body.suggested_start:
+        raise HTTPException(422, "Give the start and end of the time you are approving")
+    if body.decision == "approve":
+        body.suggested_start = body.suggested_end = None
     with write_transaction() as db:
         request = row_dict(db.execute("SELECT * FROM capacity_requests WHERE request_id=?", (request_id,)).fetchone())
         if not request:
@@ -198,12 +207,20 @@ def decide_capacity(request_id: str, body: PlannerDecision, principal: Principal
         tz = _timezone(db, request["facility_id"])
         case = db.execute("SELECT status FROM operations_cases WHERE case_id=?", (request["case_id"],)).fetchone()
         slot_id = None
-        if body.decision == "approve":
+        if body.decision in {"approve", "approve_other_time"}:
             if case["status"] != "OPEN":
                 raise HTTPException(409, "The case was closed; no slot is needed any more")
-            slot_id = create_slot(db, request["facility_id"], request["dock_id"], aware(request["starts_at"]),
-                                  aware(request["ends_at"]), principal.subject,
-                                  f"Approved request {request_id}: {body.reason.strip()}", now)
+            other = body.decision == "approve_other_time"
+            starts, ends = ((body.suggested_start, body.suggested_end) if other
+                            else (aware(request["starts_at"]), aware(request["ends_at"])))
+            if other:
+                # The planner chooses the time, but the truck still has to be able to use it.
+                reasons = would_fit(db, request["shipment_id"], request["dock_id"], starts, ends, _now())
+                if reasons:
+                    raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
+            slot_id = create_slot(db, request["facility_id"], request["dock_id"], starts, ends, principal.subject,
+                                  f"Approved request {request_id}"
+                                  + (" at a different time" if other else "") + f": {body.reason.strip()}", now)
             status = "APPROVED"
         else:
             if body.suggested_start and body.suggested_end and body.suggested_end <= body.suggested_start:
@@ -217,7 +234,8 @@ def decide_capacity(request_id: str, body: PlannerDecision, principal: Principal
              body.suggested_end.isoformat() if body.suggested_end else None, slot_id, request_id),
         )
         audit(db, request["facility_id"], principal.subject, "CAPACITY_" + status, request["case_id"],
-              {"request_id": request_id, "reason": body.reason.strip(), "slot_id": slot_id}, now)
+              {"request_id": request_id, "reason": body.reason.strip(), "slot_id": slot_id,
+               "approved_other_time": body.decision == "approve_other_time"}, now)
         row = dict(db.execute("SELECT * FROM capacity_requests WHERE request_id=?", (request_id,)).fetchone())
         return {"code": status, "slot_id": slot_id, "request": _public(row, tz)}
 

@@ -35,15 +35,19 @@ def show_requests():
             with st.form(f'decide-{item["request_id"]}'):
                 reason = st.text_input("Reason", placeholder="e.g. Reefer crew in early / No crew before 08:00")
                 start = datetime.fromisoformat(item["starts_at"]).astimezone(IST)
-                suggest = st.checkbox("Suggest another time (when rejecting)")
+                st.caption("Can't do this time? Pick one you can do, then choose **Approve different time** "
+                           "(the slot is created at that time, no second request) or **Reject** with it as a suggestion.")
                 day, begin, end = st.columns(3)
-                s_day = day.date_input("Suggested date", value=start.date())
-                s_start = begin.time_input("Suggested start", value=(start + timedelta(hours=2)).time(), step=900)
-                s_end = end.time_input("Suggested end", value=(start + timedelta(hours=3)).time(), step=900)
-                approve, reject = st.columns(2)
+                s_day = day.date_input("Other date", value=start.date())
+                s_start = begin.time_input("Other start", value=(start + timedelta(hours=2)).time(), step=900)
+                s_end = end.time_input("Other end", value=(start + timedelta(hours=3)).time(), step=900)
+                suggest = st.checkbox("When rejecting, include the other time as a suggestion", value=True)
+                approve, other, reject = st.columns(3)
                 decision = None
-                if approve.form_submit_button("Approve", type="primary"):
+                if approve.form_submit_button("Approve as asked", type="primary"):
                     decision = "approve"
+                if other.form_submit_button("Approve different time"):
+                    decision = "approve_other_time"
                 if reject.form_submit_button("Reject"):
                     decision = "reject"
                 if decision:
@@ -51,18 +55,26 @@ def show_requests():
                         st.warning("Enter a reason.")
                     else:
                         body = {"decision": decision, "reason": reason}
-                        if decision == "reject" and suggest:
+                        if decision == "approve_other_time" or (decision == "reject" and suggest):
                             body.update(suggested_start=_iso(s_day, s_start), suggested_end=_iso(s_day, s_end))
                         result = request("POST", f'/warehouse/capacity-requests/{item["request_id"]}/decision',
                                          json=body)
-                        _flash("success", f'{item["window"]} · {result["code"].title()}. The coordinator can see it.')
+                        if result.get("code") == "WOULD_NOT_FIT":
+                            st.warning("Not approved: the truck can't use that time: " + "; ".join(result["reasons"]) + ".")
+                        else:
+                            what = (f'{result["request"]["approved_window"]} approved instead of the time asked'
+                                    if result.get("request", {}).get("approved_other_time")
+                                    else f'{item["window"]} · {result["code"].title()}')
+                            _flash("success", f"{what}. The coordinator can see it.")
     decided = request("GET", "/warehouse/capacity-requests")
     decided = [item for item in decided if item["status"] != "PENDING"]
     if decided:
         with st.expander(f"Answered requests ({len(decided)})"):
             for item in decided[:30]:
-                st.write(f'{item["window"]} · Dock {item["dock_code"]} · {item["status"].title()} · '
-                         f'{item["decision_reason"]} ({item["decided_by"]})')
+                shown = item.get("approved_window") or item["window"]
+                st.write(f'{shown} · Dock {item["dock_code"]} · {item["status"].title()}'
+                         + (" (different time)" if item.get("approved_other_time") else "")
+                         + f' · {item["decision_reason"]} ({item["decided_by"]})')
 
 
 def show_board(facility_id):

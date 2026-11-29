@@ -263,7 +263,7 @@ def show_request_slot(case_id, board, claimed):
     history = request("GET", f"/operations/cases/{case_id}/capacity-requests")
     pending = next((item for item in history if item["status"] == "PENDING"), None)
     for item in history[:4]:
-        where = f'{item["window"]} · Dock {item["dock_code"]}'
+        where = f'{item.get("approved_window") or item["window"]} · Dock {item["dock_code"]}'
         if item["status"] == "PENDING" and item["overdue"]:
             st.error(f"Planner hasn't answered {where}. Call them:")
             for contact in board["contacts"]:
@@ -273,10 +273,12 @@ def show_request_slot(case_id, board, claimed):
             st.info(f'Waiting for the warehouse planner: {where}. Answer due by {when(item["answer_by"])}.')
         elif item["status"] == "APPROVED":
             slot = next((entry for entry in board["slots"] if entry["slot_id"] == item["slot_id"]), None)
+            different = (f' The planner approved a different time than the {item["window"]} you asked for.'
+                         if item.get("approved_other_time") else "")
             if slot and slot["is_current_booking"]:
-                st.success(f"Approved and booked: {where}.")
+                st.success(f"Approved and booked: {where}.{different}")
             elif slot and slot["fits"]:
-                st.success(f"Approved: {where}. Book it or offer it to the driver now.")
+                st.success(f"Approved: {where}.{different} Book it or offer it to the driver now.")
                 slot_actions(case_id, slot, claimed, "Planner-approved slot", "Request a slot")
             elif slot:
                 st.warning(f"Approved: {where}, but it no longer fits this load: {'; '.join(slot['reasons'])}. "

@@ -139,7 +139,7 @@ The operations and driver screens check for changes every 15 seconds (`SETUHAUL_
 
 Planners sign in to the same operations app (choose **Warehouse planner** on the sign-in screen) and get a different screen:
 
-- **Capacity requests**: approve, or reject with a reason and an optional suggested time. Each request shows the load's needs, but not the driver's identity or conversation.
+- **Capacity requests**: **Approve as asked**, **Approve different time** (creates the slot at the planner's time in one step, if the truck can use it), or **Reject** with a reason and an optional suggested time. Each request shows the load's needs, but not the driver's identity or conversation.
 - **Dock day view**: every dock and slot at the facility.
 - **Closures**: report or clear dock, gate or facility closures.
 
