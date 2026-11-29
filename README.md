@@ -4,12 +4,12 @@ A conversational dock-rescheduling prototype for delayed truck drivers. The agen
 
 ## Submission
 
-1. [Problem definition and data audit](docs/DATA_AUDIT.md) with [read-only evidence queries](submit/data_audit.sql).
-2. [Decision register](docs/DECISION_REGISTER.md) with evidence for each decision in the brief.
-3. [Working prototype](#run-it-one-command) and [architecture](docs/ARCHITECTURE.md).
+1. [Problem definition and data audit PDF](submit/PDS_Data_Audit.pdf) with [read-only evidence queries](submit/data_audit.sql). [Editable text](docs/DATA_AUDIT.md)
+2. [Decision register PDF](submit/Decision_Register.pdf) with evidence for each decision in the brief. [Editable text](docs/DECISION_REGISTER.md)
+3. [Working prototype links and run command](submit/03_working_prototype.md) · [Live Render demo](https://setuhaul-fde.onrender.com/driver/) · [Architecture](docs/ARCHITECTURE.md)
 4. [Four-scenario replay](submit/04_scenario_run.md), ending in a single unresolved escalation.
 5. [Integrity proof](submit/05_integrity_proof.md) from competing API requests.
-6. [Client readout](submit/06_client_readout.md) for operations and warehouse planning.
+6. [One-page client readout](submit/06_client_readout.pdf) for operations and warehouse planning. [Editable text](docs/CLIENT_READOUT.md)
 
 The [optional facility scheduling comparison](submit/07_scheduling_tool.md) includes the supplied snapshot and a labeled what-if.
 

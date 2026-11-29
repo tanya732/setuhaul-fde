@@ -15,6 +15,8 @@ http {
 
     server {
         listen ${PORT};
+        # Render terminates HTTPS before forwarding to this internal port.
+        absolute_redirect off;
 
         proxy_http_version 1.1;
         proxy_set_header Host $host;
