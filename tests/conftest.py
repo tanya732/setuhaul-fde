@@ -13,6 +13,7 @@ shutil.copy2(ROOT / "data" / "setuhaul.db", TEST_DB)
 os.environ["SETUHAUL_DB_PATH"] = str(TEST_DB)
 os.environ["SETUHAUL_AUTH_MODE"] = "demo"
 os.environ["SETUHAUL_AGENT_MODE"] = "deterministic"
+os.environ["SETUHAUL_DEMO_START"] = ""
 os.environ["SETUHAUL_UI_REFRESH_SECONDS"] = "0"
 os.environ["SETUHAUL_JWT_SECRET"] = "test-signing-secret-for-isolated-fixtures"
 

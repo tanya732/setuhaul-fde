@@ -1,4 +1,4 @@
--- SetuHaul data audit: every finding in 01_problem_definition_and_data_audit.md
+-- SetuHaul data audit: every finding in docs/DATA_AUDIT.md
 -- comes from a query in this file.
 -- Run (read-only):
 --   sqlite3 -readonly -header -column data/setuhaul.db < submit/data_audit.sql

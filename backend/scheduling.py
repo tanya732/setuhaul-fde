@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 
 URGENCIES = ("routine", "time_sensitive", "urgent", "emergency")
+SCHEDULABLE_STATUSES = frozenset({"PLANNED", "ASSIGNED", "IN_TRANSIT", "AT_GATE", "WAITING"})
 
 # Plain-language reasons shown to drivers and coordinators.
 REASON_TEXT = {
@@ -90,7 +91,7 @@ def evaluate_slot(snapshot: SchedulingSnapshot, slot: dict, *,
     deadline = policy.get("latest_unload_by")
     reasons = []
 
-    if shipment["current_status"] not in {"PLANNED", "ASSIGNED", "IN_TRANSIT", "AT_GATE", "WAITING"}:
+    if shipment["current_status"] not in SCHEDULABLE_STATUSES:
         reasons.append("SHIPMENT_NOT_SCHEDULABLE")
     if slot["facility_id"] != shipment["destination_facility_id"] or not facility["active_flag"]:
         reasons.append("FACILITY_UNAVAILABLE")

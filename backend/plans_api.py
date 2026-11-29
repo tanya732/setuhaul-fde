@@ -1,6 +1,5 @@
 """Suggest a plan, and apply a coordinator-approved plan as one all-or-nothing change."""
 import sqlite3
-from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -8,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from .auth import PrincipalDep, require_coordinator
 from .cases import add_message, audit, get_case, get_or_create_case, open_case_for, resolve_case
+from .clock import operating_now
 from .config import settings
 from .db import connect, write_transaction
 from .plan_engine import as_dict, load_truck, options_for, plan_facility, validate_plan, window
@@ -16,16 +16,12 @@ from .plan_engine import as_dict, load_truck, options_for, plan_facility, valida
 router = APIRouter()
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 @router.get("/operations/cases/{case_id}/plan")
 def suggest_for_case(case_id: str, principal: PrincipalDep):
     with connect() as db:
         db.execute("BEGIN")
         case = get_case(db, case_id, principal, coordinator_only=True)
-        now = _now()
+        now = operating_now()
         truck = load_truck(db, case["shipment_id"], now)
         options, notes = options_for(db, truck, now)
         return {"shipment_id": case["shipment_id"], "options": [as_dict(o) for o in options], "notes": notes,
@@ -41,8 +37,8 @@ def suggest_for_facility(facility_id: str, principal: PrincipalDep):
         targets = [row["shipment_id"] for row in db.execute(
             "SELECT shipment_id FROM operations_cases WHERE facility_id=? AND status='OPEN' ORDER BY created_at",
             (facility_id,))]
-        plan = plan_facility(db, targets, _now())
-        plan["evaluated_at"] = _now().isoformat()
+        plan = plan_facility(db, targets, operating_now())
+        plan["evaluated_at"] = operating_now().isoformat()
         return plan
 
 
@@ -89,7 +85,7 @@ def apply_plan(body: ApplyPlan, principal: PrincipalDep):
                                 "WHERE warehouse_confirmation_ref=?", (reference,)).fetchall()
             if replay:
                 return {"code": "IDEMPOTENT_REPLAY", "appointments": [dict(row) for row in replay]}
-            now = _now()
+            now = operating_now()
             checked, problems = validate_plan(db, moves, now)
             for truck, _ in checked:
                 require_coordinator(principal, truck.snapshot.shipment["destination_facility_id"])

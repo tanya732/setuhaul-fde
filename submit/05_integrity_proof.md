@@ -7,7 +7,7 @@ through the real API from parallel threads; the counts at the end are read strai
 
 | Requests sent | Bookings made | Double bookings |
 |---|---|---|
-| **134** | **2** | **0** |
+| **134** | **1** | **0** |
 
 - Slots with more than one active booking: **0**
 - Shipments with more than one current active booking: **0**
@@ -22,7 +22,7 @@ For each slot below, every truck that could legitimately use it sends a hold req
 
 | Slot | Trucks competing | Hold requests | Held | Retry replayed | Refused | Winner's 4 simultaneous confirm taps |
 |---|---|---|---|---|---|---|
-| `SLOT-JAI-011` | 6 | 12 | 1 | 1 | 10 | 1× CONFIRMED, 3× IDEMPOTENT_REPLAY |
+| `SLOT-JAI-011` | 6 | 12 | 1 | 1 | 10 | 4× APPROVAL_REQUIRED |
 | `SLOT-JAI-012` | 6 | 12 | 1 | 1 | 10 | 4× APPROVAL_REQUIRED |
 | `SLOT-JAI-013` | 6 | 12 | 1 | 1 | 10 | 4× APPROVAL_REQUIRED |
 | `SLOT-JAI-014` | 6 | 12 | 1 | 1 | 10 | 4× APPROVAL_REQUIRED |
@@ -36,14 +36,14 @@ truck gets `SLOT_CONFLICT` and is told the slot was not promised.
 
 ## 2. Simultaneous confirmations (32 requests)
 
-Totals across rounds: {'CONFIRMED': 1, 'IDEMPOTENT_REPLAY': 3, 'APPROVAL_REQUIRED': 28}. A truck with no current booking is `CONFIRMED` once; its other taps
+Totals across rounds: {'APPROVAL_REQUIRED': 32}. A truck with no current booking is `CONFIRMED` once; its other taps
 replay the same appointment. A truck that already has a booking gets `APPROVAL_REQUIRED` (only a coordinator
 can change a confirmed booking), and its hold is then released for the next round.
 
 ## 3. Two coordinators, one slot (6 requests)
 
 Two coordinators each book a different delayed truck (SHP1006, SHP1012) into slot `SLOT-JAI-006` at the
-same instant, three times each: HTTP {200: 1, 409: 5}. One booking wins; the rest get HTTP 409.
+same instant, three times each: HTTP {409: 5, 200: 1}. One booking wins; the rest get HTTP 409.
 
 ## How it holds
 

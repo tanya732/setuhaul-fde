@@ -5,7 +5,7 @@ from html import escape
 import streamlit as st
 
 from frontend import theme
-from frontend.api import request
+from frontend.api import operating_now, request
 from frontend.theme import IST, chip, html, urgency_chip, when
 
 
@@ -26,12 +26,13 @@ def show_requests():
         needs = (f'{item["required_dock_type"].title()}'
                  + (" · refrigerated" if item["temperature_control_required"] else "")
                  + f' · {item["load_weight_kg"]:,} kg · {item["expected_unload_min"]} min to unload')
+        requester = "SetuHaul (automatic)" if item["requested_by"] == "setuhaul" else item["requested_by"]
         with st.container(border=True):
             html(f'<b style="font-size:1.05rem">Dock {escape(item["dock_code"])} · {escape(item["window"])}</b> '
                  f'{urgency_chip(item["urgency"])}'
                  + (chip("Overdue", "pink") if item["overdue"] else chip(f'Answer by {when(item["answer_by"], False)}', "amber"))
                  + f'<div class="sh-muted">For {escape(item["shipment_id"])} · {escape(needs)}</div>'
-                 f'<div class="sh-muted">“{escape(item["note"])}” · asked by {escape(item["requested_by"])}</div>')
+                 f'<div class="sh-muted">“{escape(item["note"])}” · asked by {escape(requester)}</div>')
             with st.form(f'decide-{item["request_id"]}'):
                 reason = st.text_input("Reason", placeholder="e.g. Reefer crew in early / No crew before 08:00")
                 start = datetime.fromisoformat(item["starts_at"]).astimezone(IST)
@@ -84,7 +85,7 @@ def show_board(facility_id):
         st.markdown("**Publish a day**")
         st.caption("Opens every dock's usual hourly windows for one day, in one approval. "
                    f"Published so far: {', '.join(days) or 'none'}.")
-        next_day = (datetime.fromisoformat(days[-1]) + timedelta(days=1)).date() if days else datetime.now(IST).date()
+        next_day = (datetime.fromisoformat(days[-1]) + timedelta(days=1)).date() if days else operating_now(IST).date()
         pick, go = st.columns([2, 1], vertical_alignment="bottom")
         day = pick.date_input("Day to publish", value=next_day, key="publish-day")
         if go.button("Publish day", type="primary"):
@@ -114,7 +115,7 @@ def show_closures(facility_id):
         st.markdown("**Report a closure**")
         scope = st.selectbox("What is closed", ["dock", "gate", "facility"], format_func=str.title)
         dock = st.selectbox("Dock (for a dock closure)", docks, format_func=lambda d: f'{d["dock_code"]} · {d["dock_type"].title()}')
-        now = datetime.now(IST)
+        now = operating_now(IST)
         day, start, end = st.columns(3)
         c_day = day.date_input("From date", value=now.date())
         c_start = start.time_input("From", value=time(now.hour, 0), step=900)

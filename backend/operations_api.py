@@ -1,6 +1,6 @@
 """Case and scheduling controls exposed to authenticated users."""
 import json
-from datetime import date, datetime, timezone
+from datetime import date
 from typing import Literal
 from uuid import uuid4
 
@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .auth import PrincipalDep, require_coordinator
 from .cases import (add_message, audit, bind_conversation, case_summary, get_case,
                     get_or_create_case, resolve_case)
+from .clock import operating_now
 from .db import connect, now_iso, write_transaction
 from .scheduling import aware, evaluate_slot, rank_slots
 from .scheduling_store import load_snapshot
@@ -50,7 +51,7 @@ class Closure(BaseModel):
 
 
 def load_shipment(db, shipment_id):
-    snapshot = load_snapshot(db, shipment_id, datetime.now(timezone.utc))
+    snapshot = load_snapshot(db, shipment_id, operating_now())
     if snapshot is None:
         raise HTTPException(404, "Shipment not found")
     return snapshot
@@ -131,7 +132,7 @@ def attention_queue(principal: PrincipalDep):
             planner = None
             if capacity:
                 planner = capacity["status"]
-                if planner == "PENDING" and aware(capacity["answer_by"]) <= datetime.now(timezone.utc):
+                if planner == "PENDING" and aware(capacity["answer_by"]) <= operating_now():
                     planner = "OVERDUE"
             items.append({
                 "case_id": row["case_id"], "shipment_id": row["shipment_id"], "driver_id": row["driver_id"],
@@ -144,8 +145,9 @@ def attention_queue(principal: PrincipalDep):
                 "proposal_expires_at": approval["expires_at"] if approval else None,
                 "planner_status": planner,
             })
-    # Pending approvals and overdue planner answers first, then most urgent, then soonest update.
-    return sorted(items, key=lambda item: (item["pending_proposal_id"] is None and item["planner_status"] != "OVERDUE",
+    # Surface cases with decisions to make or overdue planner answers.
+    return sorted(items, key=lambda item: (item["pending_proposal_id"] is None and
+                                           item["planner_status"] not in {"APPROVED", "REJECTED", "OVERDUE"},
                                            URGENCY_RANK.get(item["urgency"], 3), item["next_update_at"]))
 
 
@@ -274,7 +276,7 @@ def require_facility_staff(db, principal, facility_id):
 
 @router.put("/operations/facilities/{facility_id}/schedule/{local_date}")
 def publish_schedule(facility_id: str, local_date: date, principal: PrincipalDep, body: SchedulePublication):
-    now = datetime.now(timezone.utc)
+    now = operating_now()
     if body.valid_until <= now:
         raise HTTPException(422, "Schedule coverage must expire in the future")
     with write_transaction() as db:
@@ -348,7 +350,7 @@ def request_approval(case_id: str, body: ProposedSlot, principal: PrincipalDep):
         case = get_case(db, case_id, principal)
         if case["status"] != "OPEN":
             raise HTTPException(409, "Case is closed")
-        proposal = propose_move(db, case, body.slot_id, principal, datetime.now(timezone.utc))
+        proposal = propose_move(db, case, body.slot_id, principal, operating_now())
         if proposal is None:
             return {"code": "NO_SAFE_MOVE", "case_id": case_id}
         if principal.role == "driver":
@@ -406,6 +408,6 @@ def decide_approval(proposal_id: str, body: ApprovalDecision, principal: Princip
     try:
         with write_transaction() as db:
             return decide(db, proposal_id, principal, body.decision, body.reason.strip(),
-                          body.request_id, request.state.trace_id, datetime.now(timezone.utc))
+                          body.request_id, request.state.trace_id, operating_now())
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, "Booking conflict. No appointment was changed.") from exc

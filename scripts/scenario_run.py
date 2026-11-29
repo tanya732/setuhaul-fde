@@ -8,7 +8,7 @@ deterministic agent mode, and writes a transcript with measurements.
 """
 import argparse
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 import os
 import shutil
 import tempfile
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = Path(tempfile.mkdtemp(prefix="setuhaul-scenario-")) / "scenario.db"
 shutil.copy2(ROOT / "data" / "setuhaul.db", WORK)
 os.environ.update(SETUHAUL_DB_PATH=str(WORK), SETUHAUL_AGENT_MODE="deterministic", SETUHAUL_AUTH_MODE="demo",
-                  SETUHAUL_NOTIFICATION_MODE="simulated")
+                  SETUHAUL_NOTIFICATION_MODE="simulated", SETUHAUL_DEMO_START="2026-08-04T16:00:00+05:30")
 
 import logging  # noqa: E402
 
@@ -30,7 +30,9 @@ logging.disable(logging.CRITICAL)
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend.app import app  # noqa: E402
+from backend.agent import local_window  # noqa: E402
 from backend.auth import issue_demo_token  # noqa: E402
+from backend.clock import operating_now  # noqa: E402
 from backend.db import connect, migrate  # noqa: E402
 
 JAIPUR = "FAC-JAI-01"
@@ -75,7 +77,8 @@ class Scenario:
         for step in result.get("steps", []):
             args = {k: v for k, v in step.get("arguments", {}).items() if k != "message"}
             tool(f"tool `{step['tool']}`({json.dumps(args)}) → `{step['result'].get('code', 'OK')}`")
-        if "Which one is this about?" in result["answer"]:
+        if ("Which one is this about?" in result["answer"] or
+                any(step["result"].get("needs_arrival") for step in result["steps"])):
             self.questions += 1
         say("Assistant", result["answer"])
         return result
@@ -103,17 +106,21 @@ def scenario_clarify_and_compare(coordinator):
     s.chat(driver, "Driver DRV004", "Stuck in traffic near Kotputli, running late")
     result = s.chat(driver, "Driver DRV004", "It's SHP1020, the evening one. Can I get something after 7?", "SHP1020")
     options = next(st["result"]["options"] for st in result["steps"] if st["tool"] == "find_feasible_slots")
-    lines.append("The driver compares the options listed and picks the second one.")
-    lines.append("")
     pick = options[1]
-    say("Driver DRV004", "The second one works.")
+    first = options[0]
+    lines.extend([f"{local_window(first)} · Dock {first['dock_code']} and "
+                  f"{local_window(pick)} · Dock {pick['dock_code']} have the same time. "
+                  "The driver chooses the second dock.", ""])
+    selected = s.chat(driver, "Driver DRV004",
+                      f"{local_window(pick)} · Dock {pick['dock_code']}", "SHP1020")
+    assert selected["steps"][-1]["result"]["code"] == "AVAILABLE"
     hold = driver.post("/holds", json={"shipment_id": "SHP1020", "slot_id": pick["slot_id"],
                                        "idempotency_key": key()}).json()
     tool(f"`hold_slot` → `{hold['code']}` (held until {hold['hold']['expires_at'][11:16]} UTC)")
     confirm = driver.post("/confirmations", json={"hold_id": hold["hold"]["hold_id"], "idempotency_key": key()}).json()
     tool(f"`confirm_hold` → `{confirm['code']}`: SHP1020 already has a confirmed booking, so a person must approve")
-    say("Assistant", "You already have a booking, so a coordinator must approve this change. "
-                     "Your current booking stays in place until then.")
+    assert confirm["code"] == "APPROVAL_REQUIRED"
+    say("Booking API", confirm["message"])
     case_id = result["case_id"]
     coordinator.post(f"/operations/cases/{case_id}/claim")
     booked = coordinator.post(f"/operations/cases/{case_id}/book", json={
@@ -151,13 +158,13 @@ def scenario_competition(planner):
     loser = next(r for r in results if r[1] == 409)
     tool(f"{winner[0]}: HTTP 200 `HELD` · {loser[0]}: HTTP 409 `SLOT_CONFLICT` "
          f"({loser[2]['detail'].get('message') or '; '.join(loser[2]['detail'].get('reason_codes', []))})")
-    say("Assistant", f"(to {loser[0]}) That window was taken or became infeasible. I have not promised it.")
+    say("Booking API", f"To {loser[0]}: {loser[2]['detail']['message']}.")
     loser_client = d7 if loser[0] == "DRV007" else d12
     s.chat(loser_client, f"Driver {loser[0]}", "OK, what else is open?",
            "SHP1007" if loser[0] == "DRV007" else "SHP1012")
 
-    lines.append(f"While {winner[0]} is deciding, the warehouse planner reports that dock "
-                 f"{contested['dock_code']} has a broken leveller for the next two hours.")
+    lines.append(f"While {winner[0]} is deciding, the warehouse planner records a broken leveller at dock "
+                 f"{contested['dock_code']} for the held window.")
     lines.append("")
     closure = planner.post(f"/operations/facilities/{JAIPUR}/closures", json={
         "scope": "dock", "dock_id": contested["dock_id"], "starts_at": contested["slot_start_ts"],
@@ -168,18 +175,19 @@ def scenario_competition(planner):
                                                          "idempotency_key": key()})
     detail = confirm.json()["detail"] if confirm.status_code == 409 else confirm.json()
     tool(f"{winner[0]} taps Confirm → re-checked at confirmation → `{detail['code']}` {detail.get('reason_codes')}")
-    say("Assistant", f"(to {winner[0]}) That window was taken or became infeasible. I have not promised it.")
-    winner_shipment = "SHP1012" if winner[0] == "DRV012" else "SHP1007"
-    retry = s.chat(winner_client, f"Driver {winner[0]}", "Then show me what's still open.", winner_shipment)
+    assert confirm.status_code == 409 and "DOCK_CLOSED" in detail["reason_codes"]
+    say("Booking API", f"To {winner[0]}: {detail['message']}.")
+    retry = s.chat(d12, "Driver DRV012", "Then show me what's still open.", "SHP1012")
     fresh = next(st["result"]["options"] for st in retry["steps"] if st["tool"] == "find_feasible_slots")
-    hold = winner_client.post("/holds", json={"shipment_id": winner_shipment, "slot_id": fresh[0]["slot_id"],
+    hold = d12.post("/holds", json={"shipment_id": "SHP1012", "slot_id": fresh[0]["slot_id"],
                                               "idempotency_key": key()}).json()
-    confirm = winner_client.post("/confirmations", json={"hold_id": hold["hold"]["hold_id"],
+    confirm = d12.post("/confirmations", json={"hold_id": hold["hold"]["hold_id"],
                                                          "idempotency_key": key()})
     code = confirm.json()["code"] if confirm.status_code == 200 else confirm.json()["detail"]["code"]
-    tool(f"{winner[0]} holds {fresh[0]['slot_start_ts'][11:16]} · {fresh[0]['dock_code']} → `HELD`, confirms → `{code}`")
+    assert code == "CONFIRMED"
+    tool(f"DRV012 holds {fresh[0]['slot_start_ts'][11:16]} · {fresh[0]['dock_code']} → `HELD`, confirms → `{code}`")
     s.done(f"Exactly one of two simultaneous holds won; its dock then closed, so it was never promised. "
-           f"{winner[0]} picked again ({code.lower().replace('_', ' ')})", takeover=code != "CONFIRMED")
+           "DRV012 booked a fresh option", takeover=False)
 
 
 def scenario_plan(coordinator):
@@ -195,9 +203,9 @@ def scenario_plan(coordinator):
                  "(gate-in 09:25, current bookings, closures) and ranks options:")
     lines.append("")
     for index, option in enumerate(plan["options"], 1):
-        lines.append(f"{index}. **{option['kind']}** · score {option['score']} {option['parts']}  ")
-        lines.extend(f"   {line}  " for line in option["explanation"])
-    lines.append("")
+        lines.append(f"{index}. **{option['kind']}** · score {option['score']} {option['parts']}")
+        lines.extend(f"   - {line}" for line in option["explanation"])
+        lines.append("")
     best = plan["options"][0]
     applied = coordinator.post("/operations/plans/apply", json={
         "moves": [{k: m[k] for k in ("shipment_id", "appointment_id", "to_slot_id", "role")} for m in best["moves"]],
@@ -215,38 +223,33 @@ def scenario_escalation(coordinator, planner):
     result = s.chat(driver, "Driver DRV015", "Tree fell, road blocked, about 6 hours late", "SHP1015")
     case_id = result["case_id"]
     seen = system_messages(driver, 0)
-    coordinator.post(f"/operations/cases/{case_id}/claim")
-    coordinator.post(f"/cases/{case_id}/messages", json={"message": "Is the road open yet? What's your earliest arrival?",
-                                                          "request_id": key()})
+    result = s.chat(driver, "Driver DRV015", "Earliest arrival 12:30 am ?", "SHP1015")
+    search = next(step["result"] for step in result["steps"] if step["tool"] == "find_feasible_slots")
+    assert search["code"] == "NO_FEASIBLE_SLOT" and search["eta_saved"]["code"] == "OK"
+    request = search["capacity_request"]
+    assert request["status"] == "PENDING" and request["dock_code"] == "D5"
+    tool(f"SetuHaul automatically requested extra capacity → {request['request_id']} · "
+         f"dock {request['dock_code']} · {request['window']} · `PENDING`")
     seen = system_messages(driver, seen)
-    driver.post(f"/cases/{case_id}/messages", json={"message": "Police say 5–6 hours. Earliest about 00:30.",
-                                                     "request_id": key()})
-    s.turns += 1
-    say("Driver DRV015", "Police say 5–6 hours. Earliest about 00:30.")
-    seen += 1
-    coordinator.put("/operations/shipments/SHP1015/eta", json={
-        "eta": "2026-08-05T00:30:00+05:30", "source": "driver", "confidence": "MEDIUM",
-        "reason_code": "ROUTE_ISSUE", "note": "Driver: tree on the road, police estimate 5–6 hours"})
-    tool("Coordinator `update_eta` → 05 Aug 00:30, source driver, medium confidence")
-    seen = system_messages(driver, seen)
-    plan = coordinator.get(f"/operations/cases/{case_id}/plan").json()
-    tool(f"Coordinator `suggest_plan` → {len(plan['options'])} options. {' '.join(plan['notes'])}")
-    request = coordinator.post(f"/operations/cases/{case_id}/capacity-requests", json={
-        "dock_id": "DOCK-JAI-D5", "starts_at": "2026-08-05T06:00:00+05:30", "ends_at": "2026-08-05T07:00:00+05:30",
-        "note": "Reefer dairy load SHP1015, arriving 05 Aug 00:30", "request_id": key()}).json()["request"]
-    tool(f"Coordinator `request_capacity` → {request['request_id']} D5 {request['window']}")
-    seen = system_messages(driver, seen)
+    status = s.chat(driver, "Driver DRV015", "Which window is available?", "SHP1015")
+    assert status["steps"][-1]["result"]["capacity_request"] == request
+    assert coordinator.get(f"/operations/cases/{case_id}").json()["owner_subject"] is None
     decision = planner.post(f"/warehouse/capacity-requests/{request['request_id']}/decision", json={
         "decision": "reject", "reason": "No reefer crew before 08:00 and D5 maintenance is overrunning"}).json()
+    assert decision["code"] == "REJECTED"
     tool(f"Planner `decide_capacity` → `{decision['code']}`: no reefer crew before 08:00, D5 maintenance overrunning")
-    next_update = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    coordinator.post(f"/operations/cases/{case_id}/claim").raise_for_status()
+    seen = system_messages(driver, seen)
+    next_update = (operating_now() + timedelta(hours=2)).isoformat()
     handoff = coordinator.post(f"/operations/cases/{case_id}/handoff", json={
         "action": "COLD_STORAGE", "note": "Dairy will be held at the Sitapura cold store until D5 is back.",
         "next_update_at": next_update})
+    handoff.raise_for_status()
     tool(f"Coordinator `record_handoff` → `{handoff.json()['code']}`")
     system_messages(driver, seen)
     case = coordinator.get(f"/operations/cases/{case_id}").json()
-    lines.append("**Hand-off record** (what the coordinator, quality team and dispatch receive):")
+    assert case["status"] == "OPEN" and case["evidence"]["appointment"]["appointment_id"] == "APT1015A"
+    lines.append("**Hand-off record from the operations case**")
     lines.append("")
     record = {
         "case_id": case["case_id"], "status": case["status"], "shipment_id": case["shipment_id"],
@@ -256,7 +259,8 @@ def scenario_escalation(coordinator, planner):
                                                           "schedule_coverage")},
         "current_booking": {k: case["evidence"]["appointment"][k] for k in
                             ("appointment_id", "slot_id", "appointment_status")},
-        "rejected_capacity_request": {"window": request["window"], "dock": "D5",
+        "rejected_capacity_request": {"window": request["window"], "dock": request["dock_code"],
+                                      "requested_by": decision["request"]["requested_by"],
                                       "reason": decision["request"]["decision_reason"]},
         "timeline": [f"{e['created_at'][:16]} {e['action']} by {e['actor_subject']}" for e in case["timeline"]],
     }
@@ -289,19 +293,20 @@ def main():
     doubles, double_holds = integrity_check()
     header = [
         "# Scenario run", "",
-        "Generated by `python -m scripts.scenario_run` against a fresh copy of the supplied snapshot "
-        "(4 August 2026, Jaipur DC), agent in deterministic mode. Every line below comes from the real API: "
-        "the same endpoints the driver app and the operations app call. IDs, hold expiry times and which of two "
-        "simultaneous requests wins change between runs; the guarantees don't (exactly one wins, nothing is "
-        "double-booked). Case timers (\"next update due\") use the real clock, while the snapshot "
-        "is dated 4 Aug 2026.", "",
-        "Roles: drivers chat with the assistant; the **coordinator** handles cases; the **warehouse planner** "
-        "owns dock capacity. ⚙️ lines show the tool or API call and its result code.", "",
+        "Run `python -m scripts.scenario_run` to replay the driver, coordinator and planner actions. "
+        "The script uses a fresh copy of the supplied Jaipur snapshot, deterministic chat and the August demo clock. "
+        "Assistant, booking and case replies come from the same API the apps use. "
+        "The winning driver, case IDs and timings can vary across runs.", "",
+        "The driver reports the delay, the coordinator owns case decisions, and the warehouse planner owns dock capacity. "
+        "⚙️ marks a tool or API result.", "",
         "## Measures", "",
         "| Scenario | Driver turns | Clarifying questions | Elapsed | Resolved without takeover | Outcome |",
         "|---|---|---|---|---|---|",
         *[f"| {m['name']} | {m['turns']} | {m['questions']} | {m['ms']} ms | {'no' if m['takeover'] else 'yes'} "
           f"| {m['outcome']} |" for m in metrics],
+        "",
+        "Elapsed time measures local API replay. It excludes human response time and live model latency.",
+        f"Scenarios resolved without coordinator takeover: **{sum(not m['takeover'] for m in metrics)}/{len(metrics)}**.",
         "",
         f"Integrity check after the run: **{doubles}** slots with more than one active booking, "
         f"**{double_holds}** slots with more than one active hold.", "",

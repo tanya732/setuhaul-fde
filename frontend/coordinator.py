@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # works with `stre
 import streamlit as st
 
 from frontend import theme
-from frontend.api import RequestError, request
+from frontend.api import RequestError, operating_now, request
 from frontend.sign_in import show_sign_in
 from frontend.theme import IST, chip, html, tiles, urgency_chip, when
 
@@ -49,7 +49,7 @@ def flash(kind, text):
     state.flash = (kind, text)
 
 
-CASE_TABS = ["Conversation", "Suggest a plan", "Find a slot", "Update ETA", "Request a slot", "Hand-off", "Timeline"]
+CASE_TABS = ["Conversation", "Suggest a plan", "Find a slot", "Update ETA", "Warehouse requests", "Hand-off", "Timeline"]
 
 
 def handle(result, success, case_id, tab):
@@ -273,7 +273,7 @@ def show_update_eta(case_id, board, last_message, claimed, already_updated):
                f'{label(shipment["eta_confidence"])} confidence')
     if suggestion:
         st.info(f'Suggested from the driver’s message (“{phrase}”): {suggestion:%d %b, %H:%M} IST. Check it with the driver.')
-    start = suggestion or current or datetime.now(IST)
+    start = suggestion or current or operating_now(IST)
     with st.form(f"eta-{case_id}"):
         day, at = st.columns(2)
         new_day = day.date_input("Arrival date", value=start.date())
@@ -299,7 +299,7 @@ def show_update_eta(case_id, board, last_message, claimed, already_updated):
 
 def first_workable(shipment):
     """The first whole hour after the truck arrives that falls within receiving hours (06:00–21:00 starts)."""
-    eta = datetime.fromisoformat(shipment["eta"]).astimezone(IST) if shipment["eta"] else datetime.now(IST)
+    eta = datetime.fromisoformat(shipment["eta"]).astimezone(IST) if shipment["eta"] else operating_now(IST)
     start = eta.replace(minute=0, second=0, microsecond=0) + (timedelta(hours=1) if eta.minute else timedelta())
     if start.hour < 6:
         start = start.replace(hour=6)
@@ -312,11 +312,12 @@ def ask_planner(case_id, dock_id, starts_at, ends_at, note, success):
     result = request("POST", f"/operations/cases/{case_id}/capacity-requests", json={
         "dock_id": dock_id, "starts_at": starts_at, "ends_at": ends_at, "note": note,
         "request_id": str(uuid.uuid4())})
-    handle(result, success, case_id, "Request a slot")
+    handle(result, success, case_id, "Warehouse requests")
 
 
 def show_request_slot(case_id, board, claimed):
     shipment = board["shipment"]
+    st.caption("Request capacity and review the planner’s response here. Driver messages stay in Conversation.")
     history = request("GET", f"/operations/cases/{case_id}/capacity-requests")
     pending = next((item for item in history if item["status"] == "PENDING"), None)
     for item in history[:4]:
@@ -336,7 +337,7 @@ def show_request_slot(case_id, board, claimed):
                 st.success(f"Approved and booked: {where}.{different}")
             elif slot and slot["fits"]:
                 st.success(f"Approved: {where}.{different} Book it or offer it to the driver now.")
-                slot_actions(case_id, slot, claimed, "Planner-approved slot", "Request a slot")
+                slot_actions(case_id, slot, claimed, "Planner-approved slot", "Warehouse requests")
             elif slot:
                 st.warning(f"Approved: {where}, but it no longer fits this load: {'; '.join(slot['reasons'])}. "
                            "Check the ETA with the driver, or request another time below.")
@@ -384,7 +385,7 @@ def show_handoff(case_id, claimed):
     with st.form(f"handoff-{case_id}"):
         action = st.selectbox("What happens instead", list(HANDOFFS), format_func=HANDOFFS.__getitem__)
         note = st.text_input("Details for the driver", placeholder="e.g. Cold store at Sitapura has space")
-        due = datetime.now(IST) + timedelta(hours=1)
+        due = operating_now(IST) + timedelta(hours=1)
         day, at = st.columns(2)
         next_day = day.date_input("Next update date", value=due.date())
         next_time = at.time_input("Next update time (IST)", value=time(due.hour, 0), step=900)
@@ -488,7 +489,7 @@ def show_case(case_id, item=None):
         show_find_slot(case_id, board, claimed and is_open)
     elif view == "Update ETA":
         show_update_eta(case_id, board, last_message, claimed, already_updated)
-    elif view == "Request a slot":
+    elif view == "Warehouse requests":
         show_request_slot(case_id, board, claimed)
     elif view == "Hand-off":
         show_handoff(case_id, claimed)
@@ -539,7 +540,7 @@ def show_queue():
                 if item.get("done"):
                     return f'{item["shipment_id"]} · Done just now'
                 planner = {"PENDING": "Waiting for planner", "OVERDUE": "Planner overdue",
-                           "APPROVED": "Slot approved"}.get(item.get("planner_status"))
+                           "APPROVED": "Slot approved", "REJECTED": "Planner declined"}.get(item.get("planner_status"))
                 flag = ("Approval needed" if item["pending_proposal_id"] else planner if planner
                         else "Claimed" if item["owner_subject"] else "New")
                 return f'{item["shipment_id"]} · {label(item["urgency"])} · {flag}'

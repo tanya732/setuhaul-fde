@@ -4,9 +4,9 @@
 
 ## What it does today
 
-- **Drivers** report delays in a chat. The assistant finds their shipment (asking which one if they have two) and opens a case for operations when a problem is reported. It lists only receiving windows that truly fit: dock type, refrigeration, weight, hours, closures, arrival time and verified deadlines. These are options, not bookings. A hold lasts 5 minutes. Only a confirmation books.
+- **Drivers** report delays in chat. The assistant finds their shipment, asks for missing information and shows compatible receiving windows. A hold lasts five minutes by default. The driver can check whether a specific window is available, held or confirmed. With a usable ETA and no fitting slot, SetuHaul can ask the warehouse for a new window and show that it is awaiting approval.
 - **Coordinators** see every reported problem in one "Needs attention" list. They can update the arrival time (suggested from the driver's words), view the dock board, book or offer a slot, ask the planner for extra capacity, apply a suggested plan, or record a hand-off (cold storage, another receiver, reroute) with the next update time.
-- **The warehouse planner** approves or rejects capacity requests with a reason and a suggested time, publishes a full day of standard slots in one click, and reports dock, gate or facility closures. Planners never see driver details or chats.
+- **The warehouse planner** approves or declines extra capacity, can suggest another window, publishes a day’s slots, and records closures. Requests and decisions appear in **Warehouse requests**. Driver messages stay in **Conversation**.
 
 ## How it decides
 
@@ -18,12 +18,13 @@
 
 ## What we proved
 
-- **No slot was ever promised twice.** 134 requests sent at the same moment produced 2 bookings and 0 double bookings.
-- **Unsafe slots are refused.** If a slot stops fitting between choosing and confirming (for example, its dock closes), the booking is refused and the driver gets fresh options.
+- **The race test found zero double bookings.** It sent 134 requests across concurrent rounds. In the direct booking race, one coordinator request succeeded and five received a conflict. [Integrity proof](05_integrity_proof.md)
+- **A closure invalidates a hold.** The replay closes a dock after the hold succeeds. Confirmation is refused and the driver gets fresh options. [Scenario replay](04_scenario_run.md)
+- **A refused request has an owner.** In the reefer case, SetuHaul asks for a window, the warehouse declines, and a coordinator takes ownership and records a cold-storage handoff with an update deadline. [Handoff record](04_scenario_run.md#scenario-4--no-safe-automatic-outcome-escalation)
 
 ## Limits and open risks (most important first)
 
-1. **Slot length blocks both Critical loads.** Every standard slot is 60 minutes. Four loads need 70 to 75 minutes to unload, including both Critical ones (SHP1009, SHP1014). The system will not book a 75-minute unload into a 60-minute slot, so today it cannot rebook those two. Your warehouse already books such loads into 60-minute slots.
+1. **Slot length blocks both Critical loads.** Every standard slot is 60 minutes. Four loads need 70 to 75 minutes, including SHP1009 and SHP1014. The supplied data already assigns both to hour-long windows. They need longer capacity under the prototype’s current rules. [Data audit](../docs/DATA_AUDIT.md)
 2. **No live GPS.** Arrival times come from the plan, the driver or operations. Uncertain ones are not booked until someone confirms them.
 3. **One day of slots.** The data covers 4 Aug 2026 only. Later days need the planner to publish them.
 4. **Chat understanding.** The offline mode spots key words ("late", "breakdown", "after 7") but cannot read free text like the AI mode. The AI mode has only been tested against a simulated model, not a live one.

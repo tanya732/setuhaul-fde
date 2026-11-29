@@ -1,13 +1,13 @@
 import json
 import logging
 import time
-from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 
 from .agent import respond
 from .auth import PrincipalDep, issue_demo_token
+from .clock import operating_now
 from .config import settings
 from .cases import add_message, bind_conversation, get_or_create_case, open_case_for
 from .db import connect, driver_session_id, ensure_runtime_db, migrate, write_transaction
@@ -27,6 +27,7 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    operating_now()
     ensure_runtime_db()
     migrate()
     yield
@@ -63,7 +64,8 @@ async def trace_requests(request: Request, call_next):
 @app.get("/health")
 def health():
     return {"status": "healthy", "agent_mode": settings().agent_mode,
-            "demo_sign_in": settings().auth_mode == "demo"}
+            "demo_sign_in": settings().auth_mode == "demo",
+            "operating_now": operating_now().isoformat()}
 
 
 @app.get("/auth/me")
@@ -104,7 +106,7 @@ def chat(body: ChatRequest, principal: PrincipalDep, request: Request):
     if principal.role != "driver" or not shipment_id:
         return result
     with write_transaction() as db:
-        now = datetime.now(timezone.utc)
+        now = operating_now()
         case = open_case_for(db, shipment_id)
         if not case and outcome.get("code") == "NO_FEASIBLE_SLOT":
             snapshot = load_snapshot(db, shipment_id, now)

@@ -1,16 +1,18 @@
 import sqlite3
 import uuid
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
 from .auth import Principal, authorize_shipment
+from .clock import operating_now
 from .config import settings
 from .db import connect, now_iso, row_dict, write_transaction
 
 
-from .scheduling import aware, evaluate_slot, rank_slots
+from .scheduling import SchedulingSnapshot, aware, evaluate_slot, rank_slots
 from .cases import resolve_case
 from .scheduling_store import REPLACEABLE_STATUSES, current_appointment, load_snapshot, replace_appointment
 
@@ -48,29 +50,80 @@ def active_shipments(principal: Principal) -> dict:
     return {"code": "OK", "shipments": [row_dict(r) for r in rows]}
 
 
-def find_feasible_slots(shipment_id: str, principal: Principal, earliest_ts: str | None = None,
-                        limit: int = 5) -> dict:
+def slot_search_result(snapshot: SchedulingSnapshot, earliest_ts: str | None = None, limit: int = 5,
+                       local_date: date | None = None) -> dict:
     try:
         preferred = aware(earliest_ts) if earliest_ts else None
     except ValueError as exc:
         raise HTTPException(422, "Earliest time must include a timezone offset") from exc
+    if local_date:
+        tz = ZoneInfo(snapshot.facility["timezone"])
+        snapshot = replace(snapshot, slots=tuple(
+            slot for slot in snapshot.slots if aware(slot["slot_start_ts"]).astimezone(tz).date() == local_date))
+        if preferred and preferred.astimezone(tz).date() != local_date:
+            preferred = None
+    if preferred and snapshot.arrival:
+        snapshot = replace(snapshot, arrival=max(preferred, snapshot.arrival))
+    options = [{key: value for key, value in slot.items() if key != "hold_id"}
+               for slot in rank_slots(snapshot)[:limit]]
+    reasons = sorted({reason for slot in snapshot.slots
+                      for reason in evaluate_slot(snapshot, slot).reason_codes}) if not options else []
+    result = {"code": "OK" if options else "NO_FEASIBLE_SLOT",
+              "shipment_id": snapshot.shipment["shipment_id"], "evaluated_at": snapshot.now.isoformat(),
+              "options": options, "reason_codes": reasons or (["SCHEDULE_UNVERIFIED"] if not options else [])}
+    if local_date:
+        result["searched_date"] = local_date.isoformat()
+    return result
+
+
+def find_feasible_slots(shipment_id: str, principal: Principal, earliest_ts: str | None = None,
+                        limit: int = 5) -> dict:
     with connect() as db:
         db.execute("BEGIN")
-        snapshot = load_snapshot(db, shipment_id, datetime.now(timezone.utc))
+        snapshot = load_snapshot(db, shipment_id, operating_now())
         if not snapshot:
             return {"code": "NOT_FOUND", "message": "Shipment not found"}
         shipment = snapshot.shipment
         authorize_shipment(principal, shipment["driver_id"], shipment["destination_facility_id"])
-        if preferred and snapshot.arrival:
-            snapshot = replace(snapshot, arrival=max(preferred, snapshot.arrival))
-        candidates = rank_slots(snapshot)
-        options = [{key: value for key, value in slot.items() if key != "hold_id"}
-                   for slot in candidates[:limit]]
-        reasons = sorted({reason for slot in snapshot.slots
-                          for reason in evaluate_slot(snapshot, slot).reason_codes})
-    return {"code": "OK" if options else "NO_FEASIBLE_SLOT", "shipment_id": shipment_id,
-            "evaluated_at": snapshot.now.isoformat(), "options": options,
-            "reason_codes": [] if options else reasons or ["SCHEDULE_UNVERIFIED"]}
+        return slot_search_result(snapshot, earliest_ts, limit)
+
+
+def receiving_window_status(shipment_id: str, principal: Principal, day: str,
+                            start: str, end: str, dock: str) -> dict:
+    """Read the exact window and expose only its status to the driver."""
+    with connect() as db:
+        db.execute("BEGIN")
+        snapshot = load_snapshot(db, shipment_id, operating_now())
+        if not snapshot:
+            return {"code": "NOT_FOUND"}
+        shipment = snapshot.shipment
+        authorize_shipment(principal, shipment["driver_id"], shipment["destination_facility_id"])
+        tz = ZoneInfo(snapshot.facility["timezone"])
+        matches = []
+        for slot in snapshot.slots:
+            if slot["dock_code"].upper() != dock.upper():
+                continue
+            begin = aware(slot["slot_start_ts"]).astimezone(tz)
+            finish = aware(slot["slot_end_ts"]).astimezone(tz)
+            if (begin.strftime("%d %b").lstrip("0").lower(), begin.strftime("%H:%M"),
+                    finish.strftime("%H:%M")) == (day, start, end):
+                matches.append(slot)
+        if len(matches) != 1:
+            return {"code": "AMBIGUOUS" if matches else "NOT_FOUND"}
+        slot = matches[0]
+        result = {"window": f"{aware(slot['slot_start_ts']).astimezone(tz):%d %b, %H:%M}–"
+                            f"{aware(slot['slot_end_ts']).astimezone(tz):%H:%M} · Dock {slot['dock_code']}"}
+        if slot["shipment_id"] == shipment_id:
+            return {**result, "code": slot["appointment_status"]}
+        if slot["appointment_id"]:
+            return {**result, "code": "TAKEN"}
+        if slot["hold_id"]:
+            hold = db.execute("SELECT owner_subject,shipment_id FROM slot_holds WHERE hold_id=?",
+                              (slot["hold_id"],)).fetchone()
+            mine = hold["owner_subject"] == principal.subject and hold["shipment_id"] == shipment_id
+            return {**result, "code": "HELD" if mine else "TAKEN"}
+        decision = evaluate_slot(snapshot, slot)
+        return {**result, "code": "AVAILABLE" if decision.eligible else "UNAVAILABLE"}
 
 
 def _expire_holds(db) -> None:
@@ -83,7 +136,7 @@ def hold_slot(shipment_id: str, slot_id: str, idempotency_key: str,
               principal: Principal) -> dict:
     try:
         with write_transaction() as db:
-            now = datetime.now(timezone.utc)
+            now = operating_now()
             snapshot = load_snapshot(db, shipment_id, now)
             if not snapshot:
                 return {"code": "NOT_FOUND", "message": "Shipment not found"}
@@ -132,7 +185,7 @@ def confirm_hold(hold_id: str, idempotency_key: str, principal: Principal) -> di
                 return {"code": "IDEMPOTENT_REPLAY", "appointment": row_dict(appt)}
             if hold["status"] != "ACTIVE":
                 return {"code": "HOLD_NOT_ACTIVE", "status": hold["status"]}
-            snapshot = load_snapshot(db, hold["shipment_id"], datetime.now(timezone.utc))
+            snapshot = load_snapshot(db, hold["shipment_id"], operating_now())
             slot = next((slot for slot in snapshot.slots if slot["slot_id"] == hold["slot_id"]), None)
             reasons = (evaluate_slot(snapshot, slot, allow_hold_id=hold_id).reason_codes
                        if slot else ("SLOT_UNAVAILABLE",))

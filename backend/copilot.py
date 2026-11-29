@@ -11,9 +11,8 @@ Division of labour
 - Without a key (or if the model fails) the same rules produce the brief and the order.
 """
 import json
-import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from hashlib import sha1
 from zoneinfo import ZoneInfo
 
@@ -21,13 +20,14 @@ from fastapi import APIRouter, HTTPException
 
 from .auth import PrincipalDep
 from .cases import audit, get_case
+from .clock import operating_now
 from .config import settings
 from .coordinator_tools import dock_board
 from .db import connect, write_transaction
 from .observability import event
 from .plan_engine import load_truck, options_for, window
 from .scheduling import aware
-from .warehouse import _check_window, would_fit
+from .warehouse import first_capacity_window, would_fit
 
 
 router = APIRouter()
@@ -83,30 +83,6 @@ def action(kind: str, title: str, why: str, call: dict | None, *, editable: str 
             "editable": editable, "ai_proposed": False, **extra}
 
 
-def first_slot_for(db, truck, board, now: datetime):
-    """Earliest whole-hour window on a suitable dock that the rule engine accepts for this truck."""
-    tz = ZoneInfo(board["shipment"]["timezone"])
-    arrival = truck.snapshot.arrival
-    if arrival is None:
-        return None
-    start = arrival.astimezone(tz).replace(minute=0, second=0, microsecond=0)
-    if arrival.astimezone(tz) > start:
-        start += timedelta(hours=1)
-    hours = max(1, math.ceil(truck.snapshot.shipment["expected_unload_min"] / 60))
-    docks = sorted((d for d in board["docks"] if d["compatible"]), key=lambda d: d["dock_code"])
-    for offset in range(48):
-        begin = start + timedelta(hours=offset)
-        for dock in docks:
-            end = begin + timedelta(hours=hours)
-            try:
-                _check_window(db, board["shipment"]["facility_id"], dock["dock_id"], begin, end)
-            except HTTPException:
-                continue
-            if not would_fit(db, truck.shipment_id, dock["dock_id"], begin, end, now):
-                return dock, begin, end
-    return None
-
-
 def reply_draft(state: str, detail: str = "") -> str:
     return {
         "eta": f"Thanks for the update. I'm noting your arrival as {detail}. I'll come back shortly with options.",
@@ -157,6 +133,8 @@ def build(db, case: dict, principal, now: datetime) -> dict:
             if proposed:
                 said = message["message"]
                 break
+    if proposed and proposed[0] == eta_on_file and ship["eta_confidence"] in {"HIGH", "MEDIUM"}:
+        proposed = None
     if proposed:
         eta, basis = proposed
         actions.append(action(
@@ -221,14 +199,15 @@ def build(db, case: dict, principal, now: datetime) -> dict:
                                "body": {"message": reply_draft("planner")}}, editable="message"))
     elif not options and not (approved and any(a["kind"] == "book_slot" for a in actions)):
         suggestion = None
+        automatic_rejected = latest and latest["status"] == "REJECTED" and latest["requested_by"] == "setuhaul"
         if latest and latest["status"] == "REJECTED" and latest["suggested_start"]:
             dock_id = latest["dock_id"]
             begin, end = aware(latest["suggested_start"]), aware(latest["suggested_end"])
             if not would_fit(db, shipment_id, dock_id, begin, end, now):
                 dock = next(d for d in board["docks"] if d["dock_id"] == dock_id)
                 suggestion = (dock, begin, end, "The planner rejected the first time but suggested this one.")
-        if suggestion is None:
-            found = first_slot_for(db, truck, board, now)
+        if suggestion is None and not automatic_rejected:
+            found = first_capacity_window(db, truck.snapshot)
             if found:
                 suggestion = (*found, "No existing slot fits. This is the earliest window on a suitable dock "
                                       "that passes every rule.")
@@ -244,7 +223,8 @@ def build(db, case: dict, principal, now: datetime) -> dict:
             kind = "COLD_STORAGE" if truck.perishable or ship["refrigerated"] else "WAITING_FOR_WAREHOUSE"
             actions.append(action(
                 "handoff", "Record a hand-off: no safe slot can be found",
-                "No window on a suitable dock passes the rules in the next 48 hours.",
+                (f"The planner declined the automatic request. {latest['decision_reason']}"
+                 if automatic_rejected else "No window on a suitable dock passes the rules in the next 48 hours."),
                 {"method": "POST", "path": f"/operations/cases/{case_id}/handoff", "body": {
                     "action": kind, "note": "No safe slot is available yet; operations is arranging the next step.",
                     "next_update_at": (now + timedelta(hours=2)).isoformat()}}, editable="note"))
@@ -342,7 +322,9 @@ def apply_model(built: dict, said: dict, payload: str) -> None:
         low, high = ETA_WINDOW
         has_eta_step = any(a["kind"] == "update_eta" for a in built["actions"])
         arrived = bool(built["truck"].snapshot.shipment.get("gate_in_ts"))
-        if low <= eta - base <= high and not has_eta_step and not built.get("eta_stale") and not arrived:
+        eta_already_saved = eta == base and built["facts"]["eta_confidence"] in {"HIGH", "MEDIUM"}
+        if (low <= eta - base <= high and not has_eta_step and not built.get("eta_stale")
+                and not arrived and not eta_already_saved):
             tz = ZoneInfo(built["board"]["shipment"]["timezone"])
             basis = str(proposal.get("basis", "the driver's messages"))[:160]
             ship_id = built["facts"]["shipment"]
@@ -359,7 +341,7 @@ def apply_model(built: dict, said: dict, payload: str) -> None:
 @router.post("/operations/cases/{case_id}/copilot")
 def copilot(case_id: str, principal: PrincipalDep):
     """Suggest next steps. Reads only: the only thing it writes is an audit entry."""
-    now = datetime.now(timezone.utc)
+    now = operating_now()
     with connect() as db:
         db.execute("BEGIN")
         case = get_case(db, case_id, principal, coordinator_only=True)

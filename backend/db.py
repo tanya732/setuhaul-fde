@@ -2,14 +2,14 @@ import json
 import shutil
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
+from .clock import operating_now
 from .config import PROTECTED_DBS, ROOT, RUNTIME_DB, SNAPSHOT_DB, settings
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return operating_now().isoformat()
 
 
 class ProtectedDatabaseError(RuntimeError):

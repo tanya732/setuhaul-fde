@@ -2,6 +2,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import datetime
 
 from pathlib import Path
 
@@ -19,6 +20,11 @@ class RequestError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+def operating_now(tz):
+    stamp = request("GET", "/health").get("operating_now")
+    return datetime.fromisoformat(stamp).astimezone(tz) if stamp else datetime.now(tz)
 
 
 def request(method, path, *, token=None, **kwargs):

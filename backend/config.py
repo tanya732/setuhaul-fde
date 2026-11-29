@@ -28,6 +28,7 @@ class Settings(BaseModel):
     auth_mode: str = os.getenv("SETUHAUL_AUTH_MODE", "demo")
     jwt_secret: str = os.getenv("SETUHAUL_JWT_SECRET", "local-development-only")
     agent_mode: str = os.getenv("SETUHAUL_AGENT_MODE", "deterministic")
+    demo_start: str = os.getenv("SETUHAUL_DEMO_START", "")
     notification_mode: str = os.getenv("SETUHAUL_NOTIFICATION_MODE", "simulated")
     notification_recipients: str = os.getenv("SETUHAUL_NOTIFICATION_RECIPIENTS", "{}")
     coordinator_url: str = os.getenv("SETUHAUL_COORDINATOR_URL", "http://localhost:8502")

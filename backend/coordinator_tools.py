@@ -8,7 +8,7 @@ acting at once cannot double-book a slot.
 """
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -18,6 +18,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from .auth import PrincipalDep, require_coordinator
 from .cases import add_message, audit, get_case, open_case_for, resolve_case
+from .clock import operating_now
 from .db import connect, row_dict, write_transaction
 from .scheduling import DOCK_FIT_REASONS, aware, evaluate_slot, readable
 from .scheduling_store import REPLACEABLE_STATUSES, current_appointment, load_snapshot, replace_appointment
@@ -44,10 +45,6 @@ def _local(value: str, tz: str) -> datetime:
 def window_text(slot: dict, tz: str) -> str:
     start, end = _local(slot["slot_start_ts"], tz), _local(slot["slot_end_ts"], tz)
     return f"{start:%d %b, %H:%M}–{end:%H:%M} {start:%Z}"
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _snapshot(db, shipment_id: str, principal, now: datetime):
@@ -87,30 +84,36 @@ def update_eta(shipment_id: str, body: EtaUpdate, principal: PrincipalDep):
     if not body.note.strip():
         raise HTTPException(422, "Say where the new ETA came from")
     with write_transaction() as db:
-        now = _now()
-        snapshot = _snapshot(db, shipment_id, principal, now)
-        shipment, tz = snapshot.shipment, snapshot.facility["timezone"]
-        eta, source = body.eta.isoformat(), ETA_SOURCES[body.source]
-        db.execute(
-            "INSERT INTO eta_updates (eta_update_id,shipment_id,source_type,reported_by_driver_id,"
-            "declared_eta_ts,confidence_code,delay_reason_code,note,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (uuid4().hex, shipment_id, source, shipment["driver_id"] if body.source == "driver" else None,
-             eta, body.confidence, body.reason_code, body.note.strip(), now.isoformat()),
-        )
-        db.execute("UPDATE shipments SET latest_eta_ts=?,updated_at=? WHERE shipment_id=?",
-                   (eta, now.isoformat(), shipment_id))
-        case = open_case_for(db, shipment_id)
-        if case:
-            evidence = json.loads(case["evidence_json"])
-            evidence.update(eta=eta, eta_source=source, eta_confidence=body.confidence)
-            db.execute("UPDATE operations_cases SET evidence_json=? WHERE case_id=?",
-                       (json.dumps(evidence), case["case_id"]))
-            add_message(db, case["case_id"], "setuhaul", "system", f"eta-{uuid4().hex}",
-                        f"Operations updated your expected arrival to {_local(eta, tz):%d %b, %H:%M %Z}.",
-                        now.isoformat())
-        audit(db, shipment["destination_facility_id"], principal.subject, "ETA_UPDATED", shipment_id,
-              body.model_dump(mode="json"), now.isoformat())
-        return {"code": "OK", "shipment_id": shipment_id, "eta": eta, "confidence": body.confidence}
+        snapshot = _snapshot(db, shipment_id, principal, operating_now())
+        return save_eta(db, snapshot, body, principal.subject)
+
+
+def save_eta(db, snapshot, body: EtaUpdate, actor: str) -> dict:
+    """Record an ETA after the caller has authorized the update."""
+    now = operating_now().isoformat()
+    shipment, tz = snapshot.shipment, snapshot.facility["timezone"]
+    shipment_id = shipment["shipment_id"]
+    eta, source = body.eta.isoformat(), ETA_SOURCES[body.source]
+    db.execute(
+        "INSERT INTO eta_updates (eta_update_id,shipment_id,source_type,reported_by_driver_id,"
+        "declared_eta_ts,confidence_code,delay_reason_code,note,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (uuid4().hex, shipment_id, source, shipment["driver_id"] if body.source == "driver" else None,
+         eta, body.confidence, body.reason_code, body.note.strip(), now),
+    )
+    db.execute("UPDATE shipments SET latest_eta_ts=?,updated_at=? WHERE shipment_id=?", (eta, now, shipment_id))
+    case = open_case_for(db, shipment_id)
+    if case:
+        evidence = json.loads(case["evidence_json"])
+        evidence.update(eta=eta, eta_source=source, eta_confidence=body.confidence)
+        db.execute("UPDATE operations_cases SET evidence_json=? WHERE case_id=?",
+                   (json.dumps(evidence), case["case_id"]))
+        notice = ("Expected arrival saved as" if actor == "setuhaul"
+                  else "Operations updated your expected arrival to")
+        add_message(db, case["case_id"], "setuhaul", "system", f"eta-{uuid4().hex}",
+                    f"{notice} {_local(eta, tz):%d %b, %H:%M %Z}.", now)
+    audit(db, shipment["destination_facility_id"], actor, "ETA_UPDATED", shipment_id,
+          body.model_dump(mode="json"), now)
+    return {"code": "OK", "shipment_id": shipment_id, "eta": eta, "confidence": body.confidence}
 
 
 # ---------------------------------------------------------------- Dock board
@@ -120,7 +123,7 @@ def dock_board(shipment_id: str, principal: PrincipalDep):
     """Every slot at the shipment's facility, marked free/booked/held/blocked, with whether it fits."""
     with connect() as db:
         db.execute("BEGIN")
-        now = _now()
+        now = operating_now()
         snapshot = _snapshot(db, shipment_id, principal, now)
         shipment, facility = snapshot.shipment, snapshot.facility
         tz = facility["timezone"]
@@ -259,7 +262,7 @@ def book_for_driver(case_id: str, body: Booking, principal: PrincipalDep):
                 return {"code": "IDEMPOTENT_REPLAY", "appointment": dict(replay)}
             case = _claimed_case(db, case_id, principal)
             appointment = book_for(db, case, body.slot_id, principal.subject, "MANUAL_OVERRIDE",
-                                   reference, _now())
+                                   reference, operating_now())
             return {"code": "CONFIRMED", "appointment": appointment}
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, {"code": "SLOT_CONFLICT",
@@ -282,7 +285,7 @@ def offer_slot(case_id: str, body: Offer, principal: PrincipalDep):
             if replay:
                 return {"code": "IDEMPOTENT_REPLAY", "offer": dict(replay)}
             case = _claimed_case(db, case_id, principal)
-            now = _now()
+            now = operating_now()
             _expire_holds(db)
             snapshot = load_snapshot(db, case["shipment_id"], now)
             tz = snapshot.facility["timezone"]
@@ -327,7 +330,7 @@ def driver_offers(principal: PrincipalDep):
     if principal.role != "driver" or not principal.driver_id:
         raise HTTPException(403, "Only drivers receive slot offers")
     with write_transaction() as db:
-        _expire_offers(db, _now().isoformat())
+        _expire_offers(db, operating_now().isoformat())
         _expire_holds(db)
         rows = db.execute(
             "SELECT o.offer_id,o.shipment_id,o.case_id,o.expires_at,sl.slot_start_ts,sl.slot_end_ts,"
@@ -359,7 +362,7 @@ class OfferReply(BaseModel):
 def accept_offer(offer_id: str, body: OfferReply, principal: PrincipalDep):
     try:
         with write_transaction() as db:
-            now = _now()
+            now = operating_now()
             _expire_offers(db, now.isoformat())
             offer = _driver_offer(db, offer_id, principal)
             if offer["status"] == "ACCEPTED":
@@ -383,7 +386,7 @@ def accept_offer(offer_id: str, body: OfferReply, principal: PrincipalDep):
 @router.post("/offers/{offer_id}/decline")
 def decline_offer(offer_id: str, body: OfferReply, principal: PrincipalDep):
     with write_transaction() as db:
-        now = _now().isoformat()
+        now = operating_now().isoformat()
         offer = _driver_offer(db, offer_id, principal)
         if offer["status"] != "OFFERED":
             return {"code": offer["status"]}
@@ -406,7 +409,7 @@ class Handoff(BaseModel):
 @router.post("/operations/cases/{case_id}/handoff")
 def record_handoff(case_id: str, body: Handoff, principal: PrincipalDep):
     """No slot can be booked yet: record what happens instead and when the driver hears next."""
-    now = _now()
+    now = operating_now()
     if body.next_update_at <= now:
         raise HTTPException(422, "The next update must be in the future")
     if not body.note.strip():

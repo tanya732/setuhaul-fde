@@ -1,10 +1,11 @@
-"""Warehouse planner workflow: capacity requests from coordinators, slot creation, the dock day view.
+"""Warehouse planner workflow: capacity requests, slot creation, and the dock day view.
 
-The planner owns dock capacity (staff, equipment, local rules). A coordinator can only *request*
-a new slot; it exists, and can be booked, only after a planner approves it.
+The planner owns dock capacity (staff, equipment, local rules). A new slot exists,
+and can be booked, only after a planner approves it.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from math import ceil
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -14,17 +15,14 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from .auth import Principal, PrincipalDep, require_coordinator
 from .cases import add_message, audit, get_case
+from .clock import operating_now
 from .db import connect, row_dict, write_transaction
-from .scheduling import aware, evaluate_slot, readable
+from .scheduling import SchedulingSnapshot, aware, evaluate_slot, readable
 from .scheduling_store import load_snapshot
 
 
 router = APIRouter()
 MAX_SLOT = timedelta(hours=4)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def require_planner(principal: Principal, facility_id: str) -> None:
@@ -65,7 +63,11 @@ def would_fit(db, shipment_id: str, dock_id: str, starts: datetime, ends: dateti
     """Run the rule engine on a slot that doesn't exist yet."""
     snapshot = load_snapshot(db, shipment_id, now)
     dock = dict(db.execute("SELECT * FROM docks WHERE dock_id=?", (dock_id,)).fetchone())
-    candidate = {"slot_id": "PROPOSED", "facility_id": dock["facility_id"], "dock_id": dock_id,
+    return _capacity_reasons(snapshot, dock, starts, ends)
+
+
+def _capacity_reasons(snapshot, dock, starts: datetime, ends: datetime) -> list[str]:
+    candidate = {"slot_id": "PROPOSED", "facility_id": dock["facility_id"], "dock_id": dock["dock_id"],
                  "dock_code": dock["dock_code"], "dock_type": dock["dock_type"],
                  "supports_refrigerated": dock["supports_refrigerated"],
                  "max_vehicle_weight_kg": dock["max_vehicle_weight_kg"], "dock_status": dock["dock_status"],
@@ -75,10 +77,40 @@ def would_fit(db, shipment_id: str, dock_id: str, starts: datetime, ends: dateti
             if code not in NOT_APPLICABLE_TO_NEW_SLOT]
 
 
+def first_capacity_window(db, snapshot: SchedulingSnapshot):
+    """Find the first whole-hour window the planner could open in the next 48 hours."""
+    if snapshot.arrival is None or snapshot.eta_confidence in {"LOW", "UNKNOWN"}:
+        return None
+    arrival = snapshot.arrival.astimezone(ZoneInfo(snapshot.facility["timezone"]))
+    start = arrival.replace(minute=0, second=0, microsecond=0)
+    if start < arrival:
+        start += timedelta(hours=1)
+    duration = timedelta(hours=max(1, ceil(snapshot.shipment["expected_unload_min"] / 60)))
+    if duration > MAX_SLOT:
+        return None
+    facility_id = snapshot.facility["facility_id"]
+    docks = db.execute("SELECT * FROM docks WHERE facility_id=? ORDER BY dock_code, dock_id",
+                       (facility_id,)).fetchall()
+    for offset in range(48):
+        begin = start + timedelta(hours=offset)
+        end = begin + duration
+        for dock in docks:
+            if _capacity_reasons(snapshot, dock, begin, end):
+                continue
+            try:
+                _check_window(db, facility_id, dock["dock_id"], begin, end)
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                continue
+            return dock, begin, end
+    return None
+
+
 def _public(row: dict, tz: str) -> dict:
     start, end = aware(row["starts_at"]).astimezone(ZoneInfo(tz)), aware(row["ends_at"]).astimezone(ZoneInfo(tz))
     row["window"] = f"{start:%d %b, %H:%M}–{end:%H:%M} {start:%Z}"
-    row["overdue"] = row["status"] == "PENDING" and aware(row["answer_by"]) <= _now()
+    row["overdue"] = row["status"] == "PENDING" and aware(row["answer_by"]) <= operating_now()
     if row.get("suggested_start") and row.get("suggested_end"):
         s, e = aware(row["suggested_start"]).astimezone(ZoneInfo(tz)), aware(row["suggested_end"]).astimezone(ZoneInfo(tz))
         row["suggested_window"] = f"{s:%d %b, %H:%M}–{e:%H:%M} {s:%Z}"
@@ -91,6 +123,18 @@ def _public(row: dict, tz: str) -> dict:
 
 def _timezone(db, facility_id: str) -> str:
     return db.execute("SELECT timezone FROM facilities WHERE facility_id=?", (facility_id,)).fetchone()["timezone"]
+
+
+def latest_driver_capacity_request(db, case_id: str, tz: str) -> dict | None:
+    row = row_dict(db.execute(
+        "SELECT r.*,d.dock_code FROM capacity_requests r JOIN docks d USING(dock_id) "
+        "WHERE r.case_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1", (case_id,),
+    ).fetchone())
+    if row is None:
+        return None
+    request = _public(row, tz)
+    return {"request_id": request["request_id"], "status": request["status"],
+            "window": request.get("approved_window") or request["window"], "dock_code": request["dock_code"]}
 
 
 # ---------------------------------------------------------------- coordinator side
@@ -108,42 +152,51 @@ def request_capacity(case_id: str, body: CapacityRequest, principal: PrincipalDe
     if not body.note.strip():
         raise HTTPException(422, "Say why the slot is needed")
     with write_transaction() as db:
+        case = get_case(db, case_id, principal, coordinator_only=True)
         replay = row_dict(db.execute("SELECT * FROM capacity_requests WHERE request_key=?",
                                      (body.request_id,)).fetchone())
         if replay:
+            if replay["case_id"] != case_id or replay["requested_by"] != principal.subject:
+                raise HTTPException(409, "Capacity request ID already used")
             return {"code": "IDEMPOTENT_REPLAY", "request": replay}
-        case = get_case(db, case_id, principal, coordinator_only=True)
         if case["status"] != "OPEN":
             raise HTTPException(409, "Case is closed")
         if case["owner_subject"] != principal.subject:
             raise HTTPException(409, "Claim the case first")
-        if db.execute("SELECT 1 FROM capacity_requests WHERE case_id=? AND status='PENDING'", (case_id,)).fetchone():
-            raise HTTPException(409, "This case already has a request waiting for the planner")
-        _check_window(db, case["facility_id"], body.dock_id, body.starts_at, body.ends_at)
-        now = _now()
-        # Don't ask the planner for a slot this truck could never use.
-        reasons = would_fit(db, case["shipment_id"], body.dock_id, body.starts_at, body.ends_at, now)
-        if reasons:
-            raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
-        urgency = json.loads(case["evidence_json"]).get("urgency", "routine")
-        answer_by = now + timedelta(minutes=15 if urgency in {"urgent", "emergency"} else 30)
-        request_id = "CAP-" + uuid4().hex[:10].upper()
-        db.execute(
-            "INSERT INTO capacity_requests (request_id,case_id,shipment_id,facility_id,dock_id,starts_at,ends_at,"
-            "note,urgency,status,requested_by,request_key,created_at,answer_by) "
-            "VALUES (?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?)",
-            (request_id, case_id, case["shipment_id"], case["facility_id"], body.dock_id,
-             body.starts_at.isoformat(), body.ends_at.isoformat(), body.note.strip(), urgency,
-             principal.subject, body.request_id, now.isoformat(), answer_by.isoformat()),
-        )
-        audit(db, case["facility_id"], principal.subject, "CAPACITY_REQUESTED", case_id,
-              {"request_id": request_id, "dock_id": body.dock_id, "starts_at": body.starts_at.isoformat()},
-              now.isoformat())
-        add_message(db, case_id, "setuhaul", "system", f"capacity-{request_id}",
-                    "Operations has asked the warehouse for an extra slot for you. "
-                    "Your current booking stays in place until a new one is confirmed.", now.isoformat())
-        row = dict(db.execute("SELECT * FROM capacity_requests WHERE request_id=?", (request_id,)).fetchone())
-        return {"code": "PENDING", "request": _public(row, _timezone(db, case["facility_id"]))}
+        return {"code": "PENDING", "request": queue_capacity_request(db, case, body, principal.subject, operating_now())}
+
+
+def queue_capacity_request(db, case: dict, body: CapacityRequest, actor: str, now: datetime) -> dict:
+    """Validate and queue a request inside the caller's authorized write transaction."""
+    case_id = case["case_id"]
+    if db.execute("SELECT 1 FROM capacity_requests WHERE case_id=? AND status='PENDING'", (case_id,)).fetchone():
+        raise HTTPException(409, "This case already has a request waiting for the planner")
+    _check_window(db, case["facility_id"], body.dock_id, body.starts_at, body.ends_at)
+    reasons = would_fit(db, case["shipment_id"], body.dock_id, body.starts_at, body.ends_at, now)
+    if reasons:
+        raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
+    urgency = json.loads(case["evidence_json"]).get("urgency", "routine")
+    answer_by = now + timedelta(minutes=15 if urgency in {"urgent", "emergency"} else 30)
+    request_id = "CAP-" + uuid4().hex[:10].upper()
+    db.execute(
+        "INSERT INTO capacity_requests (request_id,case_id,shipment_id,facility_id,dock_id,starts_at,ends_at,"
+        "note,urgency,status,requested_by,request_key,created_at,answer_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?)",
+        (request_id, case_id, case["shipment_id"], case["facility_id"], body.dock_id, body.starts_at.isoformat(),
+         body.ends_at.isoformat(), body.note.strip(), urgency, actor, body.request_id, now.isoformat(),
+         answer_by.isoformat()),
+    )
+    audit(db, case["facility_id"], actor, "CAPACITY_REQUESTED", case_id,
+          {"request_id": request_id, "dock_id": body.dock_id, "starts_at": body.starts_at.isoformat()},
+          now.isoformat())
+    if actor == "setuhaul":
+        message = "I’ve asked the warehouse for an extra slot for you. No replacement has been confirmed."
+    else:
+        message = ("Operations has asked the warehouse for an extra slot for you. "
+                   "Your current booking stays in place until a new one is confirmed.")
+    add_message(db, case_id, "setuhaul", "system", f"capacity-{request_id}", message, now.isoformat())
+    row = dict(db.execute("SELECT * FROM capacity_requests WHERE request_id=?", (request_id,)).fetchone())
+    return _public(row, _timezone(db, case["facility_id"]))
 
 
 @router.get("/operations/cases/{case_id}/capacity-requests")
@@ -203,7 +256,8 @@ def decide_capacity(request_id: str, body: PlannerDecision, principal: Principal
             if request["decided_by"] == principal.subject and request["decision_reason"] == body.reason.strip():
                 return {"code": "IDEMPOTENT_REPLAY", "status": request["status"], "slot_id": request["slot_id"]}
             raise HTTPException(409, "This request has already been answered")
-        now = _now().isoformat()
+        decided_at = operating_now()
+        now = decided_at.isoformat()
         tz = _timezone(db, request["facility_id"])
         case = db.execute("SELECT status FROM operations_cases WHERE case_id=?", (request["case_id"],)).fetchone()
         slot_id = None
@@ -213,11 +267,9 @@ def decide_capacity(request_id: str, body: PlannerDecision, principal: Principal
             other = body.decision == "approve_other_time"
             starts, ends = ((body.suggested_start, body.suggested_end) if other
                             else (aware(request["starts_at"]), aware(request["ends_at"])))
-            if other:
-                # The planner chooses the time, but the truck still has to be able to use it.
-                reasons = would_fit(db, request["shipment_id"], request["dock_id"], starts, ends, _now())
-                if reasons:
-                    raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
+            reasons = would_fit(db, request["shipment_id"], request["dock_id"], starts, ends, decided_at)
+            if reasons:
+                raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
             slot_id = create_slot(db, request["facility_id"], request["dock_id"], starts, ends, principal.subject,
                                   f"Approved request {request_id}"
                                   + (" at a different time" if other else "") + f": {body.reason.strip()}", now)
@@ -257,7 +309,7 @@ def add_slot(facility_id: str, body: PlannerSlot, principal: PrincipalDep):
         raise HTTPException(422, "Give a reason for the new slot")
     with write_transaction() as db:
         slot_id = create_slot(db, facility_id, body.dock_id, body.starts_at, body.ends_at,
-                              principal.subject, body.reason.strip(), _now().isoformat())
+                              principal.subject, body.reason.strip(), operating_now().isoformat())
         return {"code": "OK", "slot_id": slot_id}
 
 
@@ -272,7 +324,7 @@ def publish_day(facility_id: str, local_date: str, principal: PrincipalDep):
     with write_transaction() as db:
         facility = dict(db.execute("SELECT * FROM facilities WHERE facility_id=?", (facility_id,)).fetchone())
         tz = ZoneInfo(facility["timezone"])
-        now = _now().isoformat()
+        now = operating_now().isoformat()
         created, skipped = 0, 0
         for dock in db.execute("SELECT dock_id FROM docks WHERE facility_id=? AND dock_status='ACTIVE'",
                                (facility_id,)).fetchall():
@@ -302,7 +354,7 @@ def facility_board(facility_id: str, principal: PrincipalDep):
         require_coordinator(principal, facility_id)
     else:
         require_planner(principal, facility_id)
-    now = _now().isoformat()
+    now = operating_now().isoformat()
     with connect() as db:
         tz = _timezone(db, facility_id)
         docks = [dict(row, compatible=True) for row in db.execute(

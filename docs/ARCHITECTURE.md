@@ -35,7 +35,7 @@ Local development uses short-lived HS256 demo tokens. Production should replace 
 
 - Driver: only their shipments and related actions.
 - Warehouse planner: only their assigned facility.
-- Operations coordinator: cross-facility escalation and justified overrides.
+- Operations coordinator: cases and justified overrides within the assigned facility.
 - Identity, role and scope never come from model arguments.
 
 ## Concurrency
@@ -43,6 +43,10 @@ Local development uses short-lived HS256 demo tokens. Production should replace 
 `hold_slot` uses `BEGIN IMMEDIATE`, rechecks current slot state, and inserts under a partial unique index allowing only one active hold per slot. Appointment confirmation runs in another atomic transaction and relies on the supplied unique active-appointment indexes. A losing request receives `SLOT_CONFLICT`; it never receives a success message.
 
 Application/session locks are not treated as the integrity boundary because competing drivers can use different workers and sessions.
+
+## Capacity and case handoff
+
+A usable ETA and no suitable slot can trigger one automatic capacity request for an unclaimed case. The capacity rules choose the candidate window, and the planner decides whether to open it. Availability checks show pending capacity by its status. Booking or offering approved capacity uses the same validation path as other slots. The coordinator can claim a rejected case and record the recovery action and the driver’s next-update deadline.
 
 ## Observability
 

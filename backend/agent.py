@@ -14,6 +14,7 @@ from .auth import Principal
 from .cases import open_case_for, report_driver_problem
 from .config import settings
 from .db import append_history, audit_tool, connect, load_history
+from .driver_recovery import ARRIVAL_QUESTION, search_driver_slots
 from .scheduling import readable
 from .observability import event, span
 
@@ -35,7 +36,15 @@ How to work:
 - Slots you list are options, not bookings. HELD is temporary. Only CONFIRMED is final.
 - Pass earliest_ts with a timezone offset, for example 2026-08-04T19:00:00+05:30.
 - If a tool reports a conflict or no feasible slot, say so truthfully and offer the next
-  safe step. An operations coordinator handles no-slot cases, safety and disputes.
+  safe step. Send safety issues and disputes to operations.
+- If find_feasible_slots returns needs_arrival, ask for a realistic arrival time
+  (for example, "Earliest arrival 7:15 pm" or "Earliest arrival 19:15"). When the driver answers with an
+  arrival time, call find_feasible_slots again. Also use this tool for availability
+  follow-ups. If there are no options and capacity_request is present, explain its
+  returned status and window. Only list windows as available from options.
+- When asked about tomorrow, call find_feasible_slots. Use the returned searched_date
+  and options. If the schedule is unverified, explain that the warehouse still needs
+  to confirm capacity for that day.
 """
 
 # Words that mean the driver is reporting a problem rather than just asking a question.
@@ -54,7 +63,7 @@ def local_window(slot: dict) -> str:
     return f"{start:%d %b, %H:%M}–{end:%H:%M} IST"
 
 
-def create_tools(principal: Principal):
+def create_tools(principal: Principal, message: str, request_id: str):
     @tool
     def identify_active_shipments() -> dict:
         """List active shipments visible to the authenticated actor."""
@@ -76,8 +85,8 @@ def create_tools(principal: Principal):
 
     @tool
     def find_feasible_slots(shipment_id: str, earliest_ts: str | None = None) -> dict:
-        """Return currently feasible slots. Results are offers, not reservations."""
-        return operations.find_feasible_slots(shipment_id, principal, earliest_ts)
+        """Search for receiving windows and return any automatic warehouse request for the driver."""
+        return _search(shipment_id, principal, message, request_id, earliest_ts)
 
     @tool
     def hold_slot(shipment_id: str, slot_id: str, idempotency_key: str) -> dict:
@@ -96,6 +105,13 @@ def create_tools(principal: Principal):
 
     return [identify_active_shipments, get_shipment, report_problem, find_feasible_slots,
             hold_slot, confirm_hold, release_hold]
+
+
+def _search(shipment_id: str, principal: Principal, message: str, request_id: str,
+            earliest_ts: str | None) -> dict:
+    if principal.role == "driver":
+        return search_driver_slots(shipment_id, principal, message, request_id, earliest_ts)
+    return operations.find_feasible_slots(shipment_id, principal, earliest_ts)
 
 
 @lru_cache(maxsize=1)
@@ -141,7 +157,7 @@ def _case_from(steps: list[dict]) -> str | None:
 
 def llm_turn(message: str, session_id: str, request_id: str, principal: Principal,
              trace_id: str, shipment_id: str | None = None) -> dict:
-    available = {t.name: t for t in create_tools(principal)}
+    available = {t.name: t for t in create_tools(principal, message, request_id)}
     history = []
     for item in load_history(session_id):
         if item["role"] == "human":
@@ -182,6 +198,31 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
         return (f"These receiving windows fit {shipment_id} right now:\n\n{lines}\n\n"
                 "They are options, not bookings. Hold one in the appointment panel to reserve it.")
     if result.get("code") == "NO_FEASIBLE_SLOT":
+        searched_date = result.get("searched_date")
+        capacity = result.get("capacity_request")
+        if capacity:
+            requested = f"{capacity['window']} · Dock {capacity['dock_code']}"
+            lead = "There’s no available window for your shipment right now."
+            if searched_date:
+                day = datetime.fromisoformat(searched_date).strftime("%d %b")
+                lead = f"There’s no available window for your shipment on {day}."
+            updates = {
+                "PENDING": f"The warehouse is reviewing {requested}. That window is awaiting approval.",
+                "APPROVED": f"The warehouse approved capacity for {requested}. "
+                            "Your coordinator can check the next available option.",
+                "REJECTED": f"The warehouse declined the request for {requested}. "
+                            "Your coordinator can check alternatives.",
+            }
+            if capacity["status"] in updates:
+                return f"{lead} {updates[capacity['status']]}"
+        if searched_date:
+            day = datetime.fromisoformat(searched_date).strftime("%d %b")
+            answer = (f"The warehouse hasn’t published receiving windows for {day} yet."
+                      if "SCHEDULE_UNVERIFIED" in result.get("reason_codes", [])
+                      else f"I couldn’t find a receiving window that fits this shipment on {day}.")
+            if result.get("coordinator_owns_case"):
+                answer += " Your coordinator can check capacity with the warehouse planner."
+            return answer
         reasons = ", ".join(readable(code) for code in result.get("reason_codes", [])[:3])
         return (f"I couldn't find a safe window for {shipment_id} right now"
                 + (f" ({reasons})" if reasons else "") + ".")
@@ -189,6 +230,25 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
 
 
 AFTER = re.compile(r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+WINDOW_LABEL = re.compile(
+    r"\b(?P<day>\d{1,2} [a-z]{3}),\s*(?P<start>\d{2}:\d{2})\s*[-–—]\s*"
+    r"(?P<end>\d{2}:\d{2})(?:\s+IST)?\s*[·,]?\s*Dock\s+(?P<dock>[a-z0-9]+)\b", re.IGNORECASE,
+)
+
+
+def _window_status_answer(result: dict) -> str:
+    window = result.get("window", "That window")
+    return {
+        "AVAILABLE": f"{window} is available, and you haven’t booked or held it. "
+                     "To select it, open Replacement appointment and click Hold slot for this window.",
+        "HELD": f"{window} is temporarily held for you. Open Replacement appointment for the next step.",
+        "CONFIRMED": f"Yes. Your appointment for {window} is confirmed.",
+        "IN_PROGRESS": f"Yes. Your appointment for {window} is in progress.",
+        "PENDING_CONFIRMATION": f"Your appointment for {window} is awaiting confirmation.",
+        "TAKEN": f"{window} has been taken. Refresh options to choose another window.",
+        "UNAVAILABLE": f"{window} is currently unavailable for this shipment. Refresh options to check alternatives.",
+        "AMBIGUOUS": "I found more than one match for that time and dock. Check the appointment panel for the exact date.",
+    }.get(result["code"], "I couldn’t find that exact window. Copy the date, time range and dock from the options.")
 
 
 def earliest_from(message: str, eta: str | None) -> datetime | None:
@@ -225,6 +285,7 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
     slot = next(iter(re.findall(r"SLOT[-A-Z0-9]+", upper)), None)
     hold = next(iter(re.findall(r"HLD-[A-Z0-9]+", upper)), None)
     shipment = mentioned or shipment_id
+    windows = list(WINDOW_LABEL.finditer(message)) if principal.role == "driver" else []
     steps = []
 
     def run(action, arguments, call):
@@ -262,6 +323,18 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
                 answer = (f"You have {len(listed)} active shipments: {names}. "
                           "Which one is this about? Select it above or reply with the shipment ID.")
         if shipment:
+            if windows:
+                if len(windows) == 1:
+                    args = windows[0].groupdict()
+                    args["day"] = args["day"].lstrip("0").lower()
+                    result = run("receiving_window_status", {"shipment_id": shipment, **args},
+                                 lambda: operations.receiving_window_status(shipment, principal, **args))
+                    answer = _window_status_answer(result)
+                else:
+                    answer = "Which one should I check? Send one window with its date, time range and dock."
+                append_history(session_id, "ai", answer)
+                return {"answer": answer, "steps": steps, "trace_id": trace_id, "shipment_id": shipment,
+                        "case_id": None}
             parts = []
             problem = message if CONCERN.search(message) else pending_problem
             if problem:
@@ -277,9 +350,11 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
                 arguments["earliest_ts"] = earliest.isoformat()
                 parts.append(f"Looking only at windows from {earliest:%d %b, %H:%M} IST onwards.")
             result = run("find_feasible_slots", arguments,
-                         lambda: operations.find_feasible_slots(shipment, principal,
-                                                                earliest.isoformat() if earliest else None))
+                         lambda: _search(shipment, principal, message, request_id,
+                                         earliest.isoformat() if earliest else None))
             parts.append(_slots_answer(shipment, result))
+            if result.get("needs_arrival"):
+                parts.append(ARRIVAL_QUESTION)
             answer = "\n\n".join(parts)
     append_history(session_id, "ai", answer)
     return {"answer": answer, "steps": steps, "trace_id": trace_id, "shipment_id": shipment,
@@ -289,6 +364,8 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
 def respond(message: str, session_id: str, request_id: str, principal: Principal,
             trace_id: str, shipment_id: str | None = None) -> dict:
     event("agent.turn", trace_id, session_id=session_id, actor_role=principal.role)
+    if principal.role == "driver" and WINDOW_LABEL.search(message):
+        return deterministic_turn(message, session_id, request_id, principal, trace_id, shipment_id)
     if settings().agent_mode == "llm":
         return llm_turn(message, session_id, request_id, principal, trace_id, shipment_id)
     return deterministic_turn(message, session_id, request_id, principal, trace_id, shipment_id)

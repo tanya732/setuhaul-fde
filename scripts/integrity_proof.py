@@ -1,7 +1,6 @@
 """Integrity proof: competing requests never double-book a slot.
 
-Fires simultaneous requests at every booking path (driver holds, driver confirmations,
-coordinator "book for driver", scheduling-plan apply) on a fresh copy of the snapshot, then
+Fires simultaneous driver holds, driver confirmations and coordinator bookings on a fresh copy of the snapshot, then
 counts active bookings per slot straight from the database.
 
     python -m scripts.integrity_proof               # writes submit/05_integrity_proof.md
@@ -161,16 +160,21 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "submit" / "05_integrity_proof.md")
     args = parser.parse_args()
     migrate()
+    count_bookings = "SELECT COUNT(*) FROM appointments WHERE booking_source IN ('DRIVER_CHAT','MANUAL_OVERRIDE')"
+    with connect() as db:
+        before = db.execute(count_bookings).fetchone()[0]
     candidates = ["SHP1004", "SHP1006", "SHP1007", "SHP1012", "SHP1020", "SHP1021", "SHP1003"]
     rounds = contested_slots(candidates)[:8]
     sent, held, replays, refused, rows, taps, confirms = race_holds(rounds)
     booking_attempts, booking_codes, booked_slot = race_coordinator_bookings()
     refused_by_db, attacked_slot = raw_database_attack()
     slots, shipments, holds = double_bookings()
+    assert rows and all((h, r, c) == (1, 1, count - 2) for _, _, count, h, r, c, _ in rows), rows
+    assert booking_codes == Counter({200: 1, 409: booking_attempts - 1}), booking_codes
+    assert (slots, shipments, holds, refused_by_db) == (0, 0, 0, True)
     with connect() as db:
         # Every booking created during the run, including any later replaced by another booking.
-        made = db.execute("SELECT COUNT(*) FROM appointments WHERE "
-                          "booking_source IN ('DRIVER_CHAT','MANUAL_OVERRIDE') AND booked_at>'2026-09-01'").fetchone()[0]
+        made = db.execute(count_bookings).fetchone()[0] - before
     total_sent = sent + taps + booking_attempts
     text = f"""# Integrity proof
 

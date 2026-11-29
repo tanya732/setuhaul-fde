@@ -87,6 +87,19 @@ def test_planners_are_scoped_to_their_facility_and_answer_once(scheduling_db):
     assert planner().post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).status_code == 409
 
 
+def test_planner_rechecks_requested_window_when_approving(scheduling_db):
+    _, coordinator, case_id = open_drv015_case()
+    request_id = ask(coordinator, case_id).json()["request"]["request_id"]
+    coordinator.put("/operations/shipments/SHP1015/eta", json={
+        "eta": "2026-08-05T08:00:00+05:30", "source": "driver", "confidence": "MEDIUM", "note": "Later arrival"})
+
+    result = planner().post(f"/warehouse/capacity-requests/{request_id}/decision", json={
+        "decision": "approve", "reason": "Reefer crew available"})
+    assert result.status_code == 422 and result.json()["detail"]["code"] == "WOULD_NOT_FIT"
+    pending = planner().get("/warehouse/capacity-requests", params={"status": "PENDING"}).json()
+    assert pending[0]["request_id"] == request_id and pending[0]["slot_id"] is None
+
+
 def test_planner_signs_in_to_the_operations_app_and_approves(scheduling_db):
     driver, coordinator, case_id = open_drv015_case()
     ask(coordinator, case_id)

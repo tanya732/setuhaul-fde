@@ -2,6 +2,29 @@
 
 A conversational dock-rescheduling prototype for delayed truck drivers. The agent interprets conversation and calls typed tools. Deterministic services and SQLite transactions own feasibility, holds, confirmation and concurrency integrity.
 
+## Submission
+
+1. [Problem definition and data audit](docs/DATA_AUDIT.md) with [read-only evidence queries](submit/data_audit.sql).
+2. [Decision register](docs/DECISION_REGISTER.md) with evidence for each decision in the brief.
+3. [Working prototype](#run-it-one-command) and [architecture](docs/ARCHITECTURE.md).
+4. [Four-scenario replay](submit/04_scenario_run.md), ending in a single unresolved escalation.
+5. [Integrity proof](submit/05_integrity_proof.md) from competing API requests.
+6. [Client readout](submit/06_client_readout.md) for operations and warehouse planning.
+
+The [optional facility scheduling comparison](submit/07_scheduling_tool.md) includes the supplied snapshot and a labeled what-if.
+
+Reproduce the submission evidence from the project root with the installed virtual environment:
+
+```bash
+.venv/bin/python -m scripts.scenario_run
+.venv/bin/python -m scripts.integrity_proof
+.venv/bin/python -m scripts.compare_dispatch
+.venv/bin/python -m pytest -q
+sqlite3 -bail -readonly -header -column data/setuhaul.db < submit/data_audit.sql
+```
+
+Each replay uses its own working copy. The scripted scenario uses deterministic chat and the August demo clock. For a recording, follow the scenario order and show the driver’s status after each action. End the workflow on DRV015’s open handoff, then show the race result separately.
+
 ## Repository layout
 
 ```text
@@ -24,7 +47,7 @@ This creates `.venv` and installs the requirements on first run, copies `.env.ex
 
 ## Library versions
 
-Tested with Python 3.12.10 and SQLite 3.51 (Python's bundled SQLite 3.53).
+The submission was verified with Python 3.14.8 and its bundled SQLite 3.53.4. Python 3.12 remains the recommended launcher version.
 
 | Library | Version | Used for |
 |---|---|---|
@@ -35,12 +58,12 @@ Tested with Python 3.12.10 and SQLite 3.51 (Python's bundled SQLite 3.53).
 | langchain-core | 1.6.10 | message types, tool calling |
 | langchain-openai | 1.7.2 | OpenRouter-compatible chat model (`llm` mode) |
 | streamlit | 1.67.0 | driver and operations apps |
-| httpx | 0.29.0 | app → API calls |
+| httpx | 0.28.1 | app → API calls |
 | PyJWT | 2.15.1 | demo access tokens |
 | python-dotenv | 1.2.4 | `.env` loading |
 | pytest | 8.4.2 | tests |
 
-`requirements.txt` pins the direct dependencies; the table shows the exact versions the submission was tested with.
+`requirements.txt` declares supported dependency versions. The table lists the installed versions used for verification.
 
 ## Quick start
 
@@ -69,6 +92,16 @@ The API creates `data/runtime/setuhaul-runtime.db` from the supplied snapshot th
 python -m scripts.reset_runtime_db
 ```
 
+For a recording, start the demo with the 4 August clock and a fresh working copy:
+
+```bash
+SETUHAUL_DEMO_START=2026-08-04T16:00:00+05:30 \
+SETUHAUL_DB_PATH="$(mktemp -d)/setuhaul-demo.db" \
+bash ./run.sh
+```
+
+The clock advances while the backend is running. Case deadlines, holds, and warehouse response times use this clock. Start a fresh working copy when restarting a recording from the same start time. Existing case history keeps its original timestamps. With `SETUHAUL_DEMO_START` unset, the app uses the current date and time.
+
 In the driver app, sign in as a demo driver and pick a shipment. Describe the problem in the chat ("tyre burst, about 2 hours late"). The assistant looks for later windows, and a reported problem opens an operations case so the coordinator sees it. **Find later slots** checks receiving hours, arrival, unloading time, handling needs and closures. If a shipment already has a booking (confirmed or pending), changing it needs coordinator approval.
 
 Each driver has one conversation, saved under their driver ID. It survives sign-out, refresh and new sessions, and coordinator replies appear in it. Refreshing the browser signs you out (Streamlit keeps the sign-in in the browser session), but the history is still there after you sign back in.
@@ -91,6 +124,10 @@ OPEN_ROUTER_MODEL=google/gemini-2.5-flash
 
 This runs the complete SystemMessage → AIMessage → tool call → ToolMessage loop, bounded to eight model rounds. The model is told which shipment the driver has selected, reports problems to operations with the `report_problem` tool, and asks which shipment the driver means when it isn't clear. Deterministic mode cannot interpret free text; it matches keywords such as "late", "breakdown" or "flood".
 
+Both modes use the same slot search and capacity rules. On an unclaimed case with no feasible slot, the assistant can ask for a clearer ETA. A driver can reply with a local time such as **Earliest arrival 00:30** or **ETA is 6:30 pm**. A time without a date uses the next occurrence relative to the ETA on file. The service records the driver-declared time at medium confidence, checks existing slots again, and requests the first feasible new window from the warehouse if one is needed. It sends at most one automatic request per case. The planner decides whether to open the slot, and the coordinator handles a rejected request or any change to an existing confirmed booking.
+
+To replay the blocked-road escalation, run `python -m scripts.scenario_run` and open [Scenario 4](submit/04_scenario_run.md#scenario-4--no-safe-automatic-outcome-escalation). The request reaches the warehouse before anyone claims the case.
+
 ## Authentication
 
 The driver app and operations inbox each open to a sign-in screen. Start the
@@ -112,12 +149,12 @@ restart FastAPI from this checkout and verify that the route is listed at
 
 ### Coordinator tools
 
-Each open case has six views: **Conversation**, **Find a slot**, **Update ETA**, **Request a slot**, **Hand-off** and **Timeline**. The page stays on the same case and view after each action. Every action calls the API, and the API runs the same rule engine as the driver's chat.
+**Conversation** contains the driver and coordinator messages. **Warehouse requests** holds capacity requests, decisions and suggested alternatives. The planner sees the load requirements and request details in their own role view. The coordinator can pass a confirmed option or an update to the driver in **Conversation**.
 
 1. **Claim case**, then ask the driver what you need in **Conversation**.
 2. **Update ETA**: the form suggests a time from the driver's message ("about 6 hours late" plus the ETA on file). Confirm the source and confidence, then save.
 3. **Find a slot**: the dock board shows every dock and slot, with the slots that fit this load highlighted, and explains why the others don't.
-4. **Request a slot**: ask the warehouse planner for extra capacity. The slot exists, and can be booked, only after the planner approves it. A rejection can carry a suggested time, which the coordinator can request in one click. If the planner hasn't answered in time (15 min for urgent loads, otherwise 30), the case is flagged with the facility contacts to call.
+4. Open **Warehouse requests** to view the assistant's request or ask the warehouse planner for another window. The planner's approval creates the slot. A rejection can carry a suggested time, which the coordinator can request in one click. If the planner hasn't answered in time (15 min for urgent loads, otherwise 30), the case is flagged with the facility contacts to call.
 5. **Book for driver**, which swaps the booking immediately, or **Offer to driver**, which holds the slot for 15 minutes until the driver taps **Accept slot**. Both re-check the slot in a locked transaction, tell the driver, and resolve the case.
 6. If nothing can be booked, record a **Hand-off** (cold storage, another receiver, dispatch reroute) with the next update time. The case stays open.
 

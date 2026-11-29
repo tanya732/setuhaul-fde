@@ -3,11 +3,12 @@ import argparse
 import smtplib
 import ssl
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from email.message import EmailMessage
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from .clock import operating_now
 from .config import settings
 from .db import migrate, write_transaction
 from .observability import event
@@ -101,7 +102,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     migrate()
     while True:
-        send_due_notifications(datetime.now(timezone.utc))
+        send_due_notifications(operating_now())
         if args.once:
             break
         time.sleep(10)

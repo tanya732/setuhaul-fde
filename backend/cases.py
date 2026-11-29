@@ -1,12 +1,13 @@
 """Durable handoffs and case conversations."""
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
 from .auth import Principal, require_coordinator
+from .clock import operating_now
 from .db import driver_session_id, row_dict, write_transaction
 from .scheduling import SchedulingSnapshot, aware, evaluate_slot
 from .scheduling_store import current_appointment, load_snapshot
@@ -173,7 +174,7 @@ def report_driver_problem(shipment_id: str, principal: Principal, summary: str) 
     coordinator a one-line version of what happened.
     """
     with write_transaction() as db:
-        now = datetime.now(timezone.utc)
+        now = operating_now()
         snapshot = load_snapshot(db, shipment_id, now)
         if snapshot is None:
             return {"code": "NOT_FOUND", "message": "Shipment not found"}
