@@ -42,7 +42,7 @@ How to work:
 CONCERN = re.compile(
     r"\b(late|delay\w*|break\s?down|broke\w*|tyre|tire|puncture\w*|accident|crash\w*|stuck|"
     r"traffic|jam|flood\w*|rain\w*|landslide|closed|closure|blocked|strike|police|sick|ill|"
-    r"injur\w*|hurt|emergency|missed|repair\w*|won'?t make|can'?t make|cannot make|"
+    r"injur\w*|hurt|emergency|missed|repair\w*|engine|seiz\w*|mechanic|overheat\w*|brake\w*|clutch|won'?t make|can'?t make|cannot make|"
     r"(?:reefer|fridge|cooling|temperature)\s+(?:fail\w*|broke\w*|down|not working|alarm))\b",
     re.IGNORECASE,
 )

@@ -14,6 +14,7 @@ from .db import connect, driver_session_id, ensure_runtime_db, migrate, write_tr
 from .models import ChatRequest, ConfirmRequest, DemoTokenRequest, HoldRequest
 from .observability import event, new_trace_id
 from .coordinator_tools import router as coordinator_router
+from .copilot import router as copilot_router
 from .operations_api import link_case, router as operations_router
 from .plans_api import router as plans_router
 from .warehouse import router as warehouse_router
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SetuHaul Driver Exception API", version="1.0.0", lifespan=lifespan)
 app.include_router(operations_router)
 app.include_router(coordinator_router)
+app.include_router(copilot_router)
 app.include_router(warehouse_router)
 app.include_router(plans_router)
 

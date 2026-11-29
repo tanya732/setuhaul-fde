@@ -121,6 +121,17 @@ Each open case has six views: **Conversation**, **Find a slot**, **Update ETA**,
 5. **Book for driver**, which swaps the booking immediately, or **Offer to driver**, which holds the slot for 15 minutes until the driver taps **Accept slot**. Both re-check the slot in a locked transaction, tell the driver, and resolve the case.
 6. If nothing can be booked, record a **Hand-off** (cold storage, another receiver, dispatch reroute) with the next update time. The case stays open.
 
+### Coordinator copilot
+
+On an open case, **Ask copilot** reads the case and suggests the next steps, for example: *Save the new ETA: 05 Aug, 00:30* → *Ask the planner for 05 Aug, 06:00–07:00 · dock D5* → *Book the approved slot*. Ask again after each step: later steps depend on the earlier ones.
+
+- **Code proposes, you approve.** The steps (update ETA, request capacity, book, apply a plan, message the driver, hand off) are built by the same rule engine as the rest of the app. Each is a ready-made call to an existing endpoint, which checks everything again when you click. Asking changes nothing.
+- **In `llm` mode** the model makes one call with the facts already loaded. It can reorder the steps, write the brief and a one-line reason for each, polish the reply draft, and read an ETA from the driver's words. It has no tools and cannot add a step, slot, dock or time. Reply drafts may only use times that appear in the facts. An ETA it reads is shown as "AI read", capped at medium confidence, and must be a valid time within 72 hours of the ETA on file. Driver messages are passed as untrusted text.
+- **Without a key, or if the model fails,** the same rules write the brief and order the steps, and the panel says so.
+- Each request is recorded as `COPILOT_SUGGESTED` in the case timeline.
+
+To try it with a real model, set `SETUHAUL_AGENT_MODE=llm` and `OPEN_ROUTER_API_KEY` in `.env`, restart the API, and click **Ask copilot**.
+
 ### Suggest a plan
 
 The **Suggest a plan** view ranks ways to get a late truck a slot. It uses transparent rules, not a language model:

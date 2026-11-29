@@ -208,6 +208,63 @@ def show_plan(case_id, claimed):
                 apply_plan(case_id, moves, "Facility plan", f"Facility plan applied: {len(moves)} bookings confirmed.")
 
 
+COPILOT_BUTTON = {"update_eta": "Save ETA", "request_capacity": "Send to planner", "apply_plan": "Apply plan",
+                  "book_slot": "Book for driver", "message_driver": "Send message", "handoff": "Record hand-off"}
+COPILOT_DONE = {"update_eta": "ETA saved. Ask the copilot again for the next step.",
+                "request_capacity": "Sent to the warehouse planner.", "apply_plan": "Plan applied. Drivers have been told.",
+                "book_slot": "Booked. The driver has been told and the case is resolved.",
+                "message_driver": "Message sent to the driver.", "handoff": "Hand-off recorded. The driver has been told."}
+
+
+def run_copilot_action(case_id, action):
+    """Execute a step the coordinator approved. It's an ordinary call to an existing endpoint,
+    so every rule is checked again on the server."""
+    call = action["call"]
+    if not call["path"].startswith(("/operations/", "/cases/")):
+        raise RequestError("The copilot returned an unexpected step.")
+    body = dict(call["body"])
+    if action.get("editable"):
+        body[action["editable"]] = state.get(f'copilot-text-{action["id"]}') or body[action["editable"]]
+    if call["method"] == "POST":
+        body.setdefault("request_id", str(uuid.uuid4()))
+    result = request(call["method"], call["path"], json=body)
+    state.pop(f"copilot-{case_id}", None)
+    handle(result, COPILOT_DONE[action["kind"]], case_id, state.get(f"case-tab-{case_id}", "Conversation"))
+
+
+def show_copilot(case_id, claimed):
+    key = f"copilot-{case_id}"
+    result = state.get(key)
+    with st.container(border=True):
+        top, ask = st.columns([4, 1], vertical_alignment="center")
+        top.markdown("**Copilot**")
+        if ask.button("Refresh" if result else "Ask copilot", key=f"ask-{case_id}", type="primary" if not result else "secondary"):
+            state[key] = result = request("POST", f"/operations/cases/{case_id}/copilot")
+        if not result:
+            st.caption("Reads this case and suggests the next steps. Nothing happens until you click a step.")
+            return
+        html(chip("AI" if result["mode"] == "ai" else "Rules", "teal" if result["mode"] == "ai" else "grey")
+             + f' <span class="sh-muted">{escape(result["brief"])}</span>')
+        if result["mode"] == "ai":
+            st.caption("The AI wrote the summary and ordered the steps. The steps and their times come from the rules.")
+        for line in [result.get("note"), *result["notes"]]:
+            if line:
+                st.caption(line)
+        if not claimed:
+            st.caption("Claim the case to act on a step.")
+        for step in result["actions"]:
+            with st.container(border=True):
+                html(f'<b>{escape(step["title"])}</b> ' + (chip("AI read", "teal") if step["ai_proposed"] else ""))
+                st.caption(step.get("ai_reason") or step["why"])
+                if step.get("ai_reason"):
+                    st.caption("Rules: " + step["why"])
+                if step.get("editable"):
+                    st.text_area("Draft (you can edit it)", value=step["call"]["body"][step["editable"]],
+                                 key=f'copilot-text-{step["id"]}', height=80)
+                if st.button(COPILOT_BUTTON[step["kind"]], key=f'do-{case_id}-{step["id"]}', disabled=not claimed):
+                    run_copilot_action(case_id, step)
+
+
 def show_update_eta(case_id, board, last_message, claimed, already_updated):
     shipment = board["shipment"]
     current = datetime.fromisoformat(shipment["eta"]).astimezone(IST) if shipment["eta"] else None
@@ -414,6 +471,9 @@ def show_case(case_id, item=None):
     last_at = (item or {}).get("last_driver_message_at") or ""
     already_updated = any(entry["action"] == "ETA_UPDATED" and entry["created_at"] > last_at
                           for entry in case["timeline"])
+    if is_open:
+        show_copilot(case_id, claimed)
+
     # A keyed control (not st.tabs) so the chosen view survives reruns after an action.
     tab_key = f"case-tab-{case_id}"
     if requested := state.pop(f"next-tab-{case_id}", None):
