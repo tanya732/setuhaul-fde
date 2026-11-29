@@ -48,7 +48,7 @@ def driver_session_id(driver_id: str) -> str:
 def migrate(path: Path | None = None) -> None:
     with connect(path) as db:
         for migration in ("001_runtime_tables.sql", "002_scheduling_policy.sql", "003_operations_cases.sql", "004_approval_requests.sql",
-                          "005_coordinator_tools.sql"):
+                          "005_coordinator_tools.sql", "006_capacity_requests.sql"):
             db.executescript((ROOT / "sql" / migration).read_text())
 
 

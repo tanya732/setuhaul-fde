@@ -18,8 +18,18 @@ from frontend.theme import IST, chip, html, tiles, urgency_chip, when
 st.set_page_config(page_title="SetuHaul · Operations inbox", layout="wide")
 theme.apply()
 account = show_sign_in("operations")
-st.title("Operations inbox")
 state = st.session_state
+if account["role"] == "warehouse_planner":
+    # Same app, different screen: planners only see capacity, never driver conversations.
+    from frontend.planner import show_planner
+
+    st.title("Warehouse capacity")
+    try:
+        show_planner(account)
+    except RequestError as exc:
+        st.error(str(exc))
+    st.stop()
+st.title("Operations inbox")
 
 HANDOFFS = {
     "WAITING_FOR_WAREHOUSE": "Waiting for the warehouse to confirm capacity",
@@ -39,12 +49,21 @@ def flash(kind, text):
     state.flash = (kind, text)
 
 
-def handle(result, success):
-    """Show the outcome of an action; booking conflicts come back as a dict, not an error."""
+CASE_TABS = ["Conversation", "Find a slot", "Update ETA", "Request a slot", "Hand-off", "Timeline"]
+
+
+def handle(result, success, case_id, tab):
+    """Show the outcome and stay on the same case and tab.
+
+    Booking conflicts come back as a dict rather than an error.
+    """
     if isinstance(result, dict) and result.get("code") == "SLOT_CONFLICT":
         flash("warning", "Not done: " + "; ".join(result.get("reasons", ["the slot is no longer available"])))
     else:
         flash("success", success)
+    state.keep_case = case_id          # keep showing it even if it just left the queue
+    state.select_case = case_id
+    state[f"next-tab-{case_id}"] = tab
     st.rerun()
 
 
@@ -86,7 +105,8 @@ def show_find_slot(case_id, board, claimed):
         html(f'<div class="sh-note">{escape(note)}</div>')
     fits = board["fits"]
     if not fits:
-        st.caption("Nothing to book yet. Update the ETA, add a slot agreed with the warehouse, or record a hand-off.")
+        st.caption("Nothing to book yet. Update the ETA, request a slot from the warehouse planner, "
+                   "or record a hand-off.")
         return
     st.markdown(f"**{len(fits)} slot{'s' if len(fits) != 1 else ''} fit this load**")
     if not claimed:
@@ -100,11 +120,13 @@ def show_find_slot(case_id, board, claimed):
                 result = request("POST", f"/operations/cases/{case_id}/book", json={
                     "slot_id": slot["slot_id"], "reason": reason or "Booked by operations",
                     "request_id": str(uuid.uuid4())})
-                handle(result, f'Booked {slot["window"]} · Dock {slot["dock_code"]}. The driver has been told.')
+                handle(result, f'Booked {slot["window"]} · Dock {slot["dock_code"]}. The driver has been told '
+                               "and the case is resolved.", case_id, "Find a slot")
             if offer.button("Offer to driver", key=f'offer-{slot["slot_id"]}', disabled=not claimed):
                 result = request("POST", f"/operations/cases/{case_id}/offers",
                                  json={"slot_id": slot["slot_id"], "request_id": str(uuid.uuid4())})
-                handle(result, f'Offered {slot["window"]}. It is held for the driver for 15 minutes.')
+                handle(result, f'Offered {slot["window"]}. It is held for the driver for 15 minutes.',
+                       case_id, "Find a slot")
 
 
 def show_update_eta(case_id, board, last_message, claimed, already_updated):
@@ -133,16 +155,46 @@ def show_update_eta(case_id, board, last_message, claimed, already_updated):
                 request("PUT", f'/operations/shipments/{shipment["shipment_id"]}/eta', json={
                     "eta": local_iso(new_day, new_time), "source": src, "confidence": conf,
                     "reason_code": reason, "note": note})
-                handle({}, f"ETA saved: {new_day:%d %b}, {new_time:%H:%M} IST. Slot search now uses it.")
+                handle({}, f"ETA saved: {new_day:%d %b}, {new_time:%H:%M} IST. Slot search now uses it.",
+                       case_id, "Update ETA")
     if not claimed:
         st.caption("Claim the case to update the ETA.")
 
 
-def show_add_slot(case_id, board, claimed):
+def ask_planner(case_id, dock_id, starts_at, ends_at, note, success):
+    result = request("POST", f"/operations/cases/{case_id}/capacity-requests", json={
+        "dock_id": dock_id, "starts_at": starts_at, "ends_at": ends_at, "note": note,
+        "request_id": str(uuid.uuid4())})
+    handle(result, success, case_id, "Request a slot")
+
+
+def show_request_slot(case_id, board, claimed):
     shipment = board["shipment"]
-    st.caption("Add capacity only after the warehouse has agreed it (staff, equipment, dock).")
-    for contact in board["contacts"]:
-        st.markdown(f'- **{contact["contact_name"]}** · {label(contact["contact_role"])} · {contact["phone"] or "no phone"}')
+    history = request("GET", f"/operations/cases/{case_id}/capacity-requests")
+    pending = next((item for item in history if item["status"] == "PENDING"), None)
+    for item in history[:4]:
+        where = f'{item["window"]} · Dock {item["dock_code"]}'
+        if item["status"] == "PENDING" and item["overdue"]:
+            st.error(f"Planner hasn't answered {where}. Call them:")
+            for contact in board["contacts"]:
+                st.markdown(f'- **{contact["contact_name"]}** · {label(contact["contact_role"])} · '
+                            f'{contact["phone"] or "no phone"}')
+        elif item["status"] == "PENDING":
+            st.info(f'Waiting for the warehouse planner: {where}. Answer due by {when(item["answer_by"])}.')
+        elif item["status"] == "APPROVED":
+            st.success(f"Approved: {where}. It's now under Find a slot, ready to book or offer.")
+        elif item["status"] == "REJECTED":
+            text = f'Rejected: {where}. “{item["decision_reason"]}”'
+            if item.get("suggested_window"):
+                text += f' The planner suggests {item["suggested_window"]}.'
+            st.warning(text)
+            if item.get("suggested_window") and not pending and claimed and item is history[0]:
+                if st.button("Request that instead", key=f'retry-{item["request_id"]}', type="primary"):
+                    ask_planner(case_id, item["dock_id"], item["suggested_start"], item["suggested_end"],
+                                item["note"], f'Asked the planner for {item["suggested_window"]} instead.')
+    if pending:
+        return
+    st.caption("The warehouse planner approves new capacity (staff, equipment, dock) before it can be booked.")
     docks = sorted(board["docks"], key=lambda d: (not d["compatible"], d["dock_code"]))
     eta = datetime.fromisoformat(shipment["eta"]).astimezone(IST) if shipment["eta"] else datetime.now(IST)
     with st.form(f"slot-{case_id}"):
@@ -152,16 +204,17 @@ def show_add_slot(case_id, board, claimed):
         slot_day = day.date_input("Date", value=eta.date() if eta.hour < 6 else eta.date() + timedelta(days=1))
         starts = start.time_input("Start (IST)", value=time(6, 0), step=900)
         ends = end.time_input("End (IST)", value=time(7, 0), step=900)
-        agreed = st.text_input("Agreed with", placeholder="e.g. Neha Bansal, warehouse coordinator")
-        if st.form_submit_button("Add slot", type="primary", disabled=not claimed):
-            if not agreed.strip():
-                st.warning("Say who agreed this capacity.")
+        needs = shipment["required_dock_type"].title() + (" reefer" if shipment["refrigerated"] else "")
+        note = st.text_input("Why it's needed", value=f'{needs} load {shipment["shipment_id"]}, '
+                                                      f'arriving {when(shipment["eta"])}')
+        if st.form_submit_button("Send to planner", type="primary", disabled=not claimed):
+            if not note.strip():
+                st.warning("Say why the slot is needed.")
             else:
-                result = request("POST", f'/operations/facilities/{shipment["facility_id"]}/slots', json={
-                    "dock_id": dock["dock_id"], "starts_at": local_iso(slot_day, starts),
-                    "ends_at": local_iso(slot_day, ends), "reason": f"Agreed with {agreed}"})
-                handle(result, f'Added {dock["dock_code"]} {slot_day:%d %b} {starts:%H:%M}–{ends:%H:%M}. '
-                               "Open Find a slot to book it.")
+                ask_planner(case_id, dock["dock_id"], local_iso(slot_day, starts), local_iso(slot_day, ends), note,
+                            f'Asked the planner for {dock["dock_code"]} {slot_day:%d %b} {starts:%H:%M}–{ends:%H:%M}.')
+    if not claimed:
+        st.caption("Claim the case to request a slot.")
 
 
 def show_handoff(case_id, claimed):
@@ -179,7 +232,7 @@ def show_handoff(case_id, claimed):
             else:
                 request("POST", f"/operations/cases/{case_id}/handoff", json={
                     "action": action, "note": note, "next_update_at": local_iso(next_day, next_time)})
-                handle({}, "Hand-off recorded. The driver has been told.")
+                handle({}, "Hand-off recorded. The driver has been told.", case_id, "Hand-off")
 
 
 def show_proposal(proposal_id):
@@ -256,18 +309,23 @@ def show_case(case_id, item=None):
     last_at = (item or {}).get("last_driver_message_at") or ""
     already_updated = any(entry["action"] == "ETA_UPDATED" and entry["created_at"] > last_at
                           for entry in case["timeline"])
-    tabs = st.tabs(["Conversation", "Find a slot", "Update ETA", "Add slot", "Hand-off", "Timeline"])
-    with tabs[0]:
+    # A keyed control (not st.tabs) so the chosen view survives reruns after an action.
+    tab_key = f"case-tab-{case_id}"
+    if requested := state.pop(f"next-tab-{case_id}", None):
+        state[tab_key] = requested
+    state.setdefault(tab_key, "Conversation")
+    view = st.segmented_control("Case view", CASE_TABS, key=tab_key, label_visibility="collapsed") or "Conversation"
+    if view == "Conversation":
         show_conversation(case_id, claimed)
-    with tabs[1]:
+    elif view == "Find a slot":
         show_find_slot(case_id, board, claimed and is_open)
-    with tabs[2]:
+    elif view == "Update ETA":
         show_update_eta(case_id, board, last_message, claimed, already_updated)
-    with tabs[3]:
-        show_add_slot(case_id, board, claimed)
-    with tabs[4]:
+    elif view == "Request a slot":
+        show_request_slot(case_id, board, claimed)
+    elif view == "Hand-off":
         show_handoff(case_id, claimed)
-    with tabs[5]:
+    else:
         for entry in case["timeline"]:
             st.write(f'{when(entry["created_at"])} · {label(entry["action"])} · {entry["actor_subject"]}')
 
@@ -288,26 +346,41 @@ def show_case(case_id, item=None):
 
 def show_queue():
     queue = request("GET", "/operations/queue")
-    if not queue:
+    by_id = {item["case_id"]: item for item in queue}
+    kept = state.get("keep_case")
+    if kept and kept not in by_id:
+        # Just booked or resolved: keep it on screen until the coordinator moves on.
+        summary = request("GET", f"/operations/cases/{kept}")
+        by_id = {kept: {"case_id": kept, "shipment_id": summary["shipment_id"], "urgency": "routine",
+                        "owner_subject": summary["owner_subject"], "pending_proposal_id": None,
+                        "last_driver_message": None, "done": True}, **by_id}
+    if not by_id:
         st.success("Nothing needs attention right now.")
         st.button("Refresh", key="refresh-empty")
         return
-    by_id = {item["case_id"]: item for item in queue}
+    if (chosen := state.pop("select_case", None)) in by_id:
+        state["queue-case"] = chosen
     left, right = st.columns([1, 2.6], gap="medium")
     with left:
         with st.container(border=True):
             top, refresh = st.columns([3, 2], vertical_alignment="center")
-            top.markdown(f"**{len(queue)} need attention**")
+            top.markdown(f"**{len(queue)} need attention**" if queue else "**All clear**")
             refresh.button("Refresh", key="refresh-queue")
 
             def describe(case_id):
                 item = by_id[case_id]
-                flag = ("Approval needed" if item["pending_proposal_id"]
+                if item.get("done"):
+                    return f'{item["shipment_id"]} · Done just now'
+                planner = {"PENDING": "Waiting for planner", "OVERDUE": "Planner overdue",
+                           "APPROVED": "Slot approved"}.get(item.get("planner_status"))
+                flag = ("Approval needed" if item["pending_proposal_id"] else planner if planner
                         else "Claimed" if item["owner_subject"] else "New")
                 return f'{item["shipment_id"]} · {label(item["urgency"])} · {flag}'
 
             selected = st.radio("Cases", list(by_id), format_func=describe, key="queue-case",
                                 label_visibility="collapsed")
+            if kept and selected != kept:
+                state.pop("keep_case", None)   # moved on, so stop pinning the finished case
             quote = by_id[selected]["last_driver_message"]
             if quote:
                 st.caption(f'Driver: “{quote[:140]}”')

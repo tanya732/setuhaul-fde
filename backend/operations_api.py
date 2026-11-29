@@ -11,7 +11,7 @@ from .auth import PrincipalDep, require_coordinator
 from .cases import (add_message, audit, bind_conversation, case_summary, get_case,
                     get_or_create_case, resolve_case)
 from .db import connect, now_iso, write_transaction
-from .scheduling import evaluate_slot, rank_slots
+from .scheduling import aware, evaluate_slot, rank_slots
 from .scheduling_store import load_snapshot
 
 
@@ -124,6 +124,15 @@ def attention_queue(principal: PrincipalDep):
                 "SELECT proposal_id,expires_at FROM approval_requests WHERE case_id=? AND status='PENDING' "
                 "ORDER BY created_at DESC LIMIT 1", (row["case_id"],),
             ).fetchone()
+            capacity = db.execute(
+                "SELECT status,answer_by FROM capacity_requests WHERE case_id=? "
+                "ORDER BY created_at DESC LIMIT 1", (row["case_id"],),
+            ).fetchone()
+            planner = None
+            if capacity:
+                planner = capacity["status"]
+                if planner == "PENDING" and aware(capacity["answer_by"]) <= datetime.now(timezone.utc):
+                    planner = "OVERDUE"
             items.append({
                 "case_id": row["case_id"], "shipment_id": row["shipment_id"], "driver_id": row["driver_id"],
                 "urgency": evidence.get("urgency", "routine"), "reason_codes": evidence.get("reason_codes", []),
@@ -133,9 +142,10 @@ def attention_queue(principal: PrincipalDep):
                 "last_driver_message_at": last["created_at"] if last else None,
                 "pending_proposal_id": approval["proposal_id"] if approval else None,
                 "proposal_expires_at": approval["expires_at"] if approval else None,
+                "planner_status": planner,
             })
-    # Pending approvals first, then most urgent, then whichever update is due soonest.
-    return sorted(items, key=lambda item: (item["pending_proposal_id"] is None,
+    # Pending approvals and overdue planner answers first, then most urgent, then soonest update.
+    return sorted(items, key=lambda item: (item["pending_proposal_id"] is None and item["planner_status"] != "OVERDUE",
                                            URGENCY_RANK.get(item["urgency"], 3), item["next_update_at"]))
 
 

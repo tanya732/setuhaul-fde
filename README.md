@@ -84,16 +84,24 @@ restart FastAPI from this checkout and verify that the route is listed at
 
 ### Coordinator tools
 
-Each open case has six tabs: **Conversation**, **Find a slot**, **Update ETA**, **Add slot**, **Hand-off** and **Timeline**. Every action calls the API, and the API runs the same rule engine as the driver's chat.
+Each open case has six views: **Conversation**, **Find a slot**, **Update ETA**, **Request a slot**, **Hand-off** and **Timeline**. The page stays on the same case and view after each action. Every action calls the API, and the API runs the same rule engine as the driver's chat.
 
 1. **Claim case**, then ask the driver what you need in **Conversation**.
 2. **Update ETA**: the form suggests a time from the driver's message ("about 6 hours late" plus the ETA on file). Confirm the source and confidence, then save.
 3. **Find a slot**: the dock board shows every dock and slot, with the slots that fit this load highlighted, and explains why the others don't.
-4. **Add slot**: once the warehouse agrees extra capacity, add the window. Facility contacts are listed.
+4. **Request a slot**: ask the warehouse planner for extra capacity. The slot exists, and can be booked, only after the planner approves it. A rejection can carry a suggested time, which the coordinator can request in one click. If the planner hasn't answered in time (15 min for urgent loads, otherwise 30), the case is flagged with the facility contacts to call.
 5. **Book for driver**, which swaps the booking immediately, or **Offer to driver**, which holds the slot for 15 minutes until the driver taps **Accept slot**. Both re-check the slot in a locked transaction, tell the driver, and resolve the case.
 6. If nothing can be booked, record a **Hand-off** (cold storage, another receiver, dispatch reroute) with the next update time. The case stays open.
 
-Coordinators can only act on shipments at their assigned facility. `tests/test_coordinator_tools.py` replays the DRV015 case (road blocked, about 6 hours late, no refrigerated slot) end to end.
+### Warehouse planner
+
+Planners sign in to the same operations app (choose **Warehouse planner** on the sign-in screen) and get a different screen:
+
+- **Capacity requests**: approve, or reject with a reason and an optional suggested time. Each request shows the load's needs, but not the driver's identity or conversation.
+- **Dock day view**: every dock and slot at the facility.
+- **Closures**: report or clear dock, gate or facility closures.
+
+Only planners can create slots. Coordinators and planners can only act on their assigned facility. `tests/test_coordinator_tools.py` replays the DRV015 case (road blocked, about 6 hours late, no refrigerated slot) end to end.
 
 For production, replace local HS256 verification with an OAuth/OIDC provider's JWKS verification. Do not enable `/dev/token` outside demo mode.
 

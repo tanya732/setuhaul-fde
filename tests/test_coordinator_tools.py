@@ -16,6 +16,22 @@ def ops(facility=JAIPUR, subject="coordinator-fac-jai-01"):
     return api("operations", subject, facility_id=facility)
 
 
+def planner(facility=JAIPUR):
+    return api("warehouse_planner", "planner-fac-jai-01", facility_id=facility)
+
+
+def approved_d5_slot(coordinator, case_id, key="cap-request-0001"):
+    """Coordinator asks the planner for the early D5 window; the planner approves it."""
+    asked = coordinator.post(f"/operations/cases/{case_id}/capacity-requests", json={
+        "dock_id": EARLY_D5["dock_id"], "starts_at": EARLY_D5["starts_at"], "ends_at": EARLY_D5["ends_at"],
+        "note": "Reefer load SHP1015, driver ~6 h late", "request_id": key})
+    assert asked.status_code == 200, asked.text
+    decided = planner().post(f'/warehouse/capacity-requests/{asked.json()["request"]["request_id"]}/decision',
+                             json={"decision": "approve", "reason": "Reefer crew in early"})
+    assert decided.status_code == 200, decided.text
+    return decided.json()["slot_id"]
+
+
 def drv015():
     return api("driver", "driver-drv015", driver_id="DRV015")
 
@@ -55,11 +71,9 @@ def test_drv015_coordinator_updates_eta_adds_capacity_and_books(scheduling_db):
     assert any(slot["is_current_booking"] for slot in board["slots"])
     assert {"Neha Bansal"} <= {contact["contact_name"] for contact in board["contacts"]}
 
-    # Step 8: after calling the warehouse, the coordinator adds a D5 window on 5 Aug.
-    added = coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5)
-    assert added.status_code == 200, added.text
-    slot_id = added.json()["slot_id"]
-    assert coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).status_code == 409
+    # Step 8: the coordinator can't create capacity; they ask the planner, who approves it.
+    assert coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).status_code == 403
+    slot_id = approved_d5_slot(coordinator, case_id)
     board = coordinator.get("/operations/shipments/SHP1015/board").json()
     assert [slot["slot_id"] for slot in board["fits"]] == [slot_id]
 
@@ -82,14 +96,15 @@ def test_drv015_coordinator_updates_eta_adds_capacity_and_books(scheduling_db):
         actions = [row[0] for row in db.execute(
             "SELECT action FROM operations_audit WHERE reference IN (?, 'SHP1015', ?) ORDER BY event_id",
             (case_id, slot_id))]
-    assert actions[-4:] == ["ETA_UPDATED", "SLOT_ADDED", "SLOT_BOOKED", "CASE_RESOLVED"]
+    assert actions[-6:] == ["ETA_UPDATED", "CAPACITY_REQUESTED", "SLOT_ADDED", "CAPACITY_APPROVED",
+                            "SLOT_BOOKED", "CASE_RESOLVED"]
 
 
 def test_offer_holds_the_slot_until_the_driver_accepts(scheduling_db):
     driver, coordinator, case_id = open_drv015_case()
     coordinator.put("/operations/shipments/SHP1015/eta", json={
         "eta": NEW_ETA, "source": "driver", "confidence": "MEDIUM", "note": "Driver estimate"})
-    slot_id = coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).json()["slot_id"]
+    slot_id = approved_d5_slot(coordinator, case_id)
 
     offer = coordinator.post(f"/operations/cases/{case_id}/offers",
                              json={"slot_id": slot_id, "request_id": "offer-drv015-001"})
@@ -114,7 +129,7 @@ def test_declined_offer_releases_the_slot_and_keeps_the_case_open(scheduling_db)
     driver, coordinator, case_id = open_drv015_case()
     coordinator.put("/operations/shipments/SHP1015/eta", json={
         "eta": NEW_ETA, "source": "driver", "confidence": "MEDIUM", "note": "Driver estimate"})
-    slot_id = coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).json()["slot_id"]
+    slot_id = approved_d5_slot(coordinator, case_id)
     offer_id = coordinator.post(f"/operations/cases/{case_id}/offers",
                                 json={"slot_id": slot_id, "request_id": "offer-decline-01"}).json()["offer_id"]
     assert driver.post(f"/offers/{offer_id}/decline", json={"request_id": "decline-0001"}).json()["code"] == "DECLINED"
@@ -127,7 +142,7 @@ def test_two_coordinators_booking_the_same_slot_get_one_winner(scheduling_db):
     driver, coordinator, case_id = open_drv015_case()
     coordinator.put("/operations/shipments/SHP1015/eta", json={
         "eta": NEW_ETA, "source": "driver", "confidence": "MEDIUM", "note": "Driver estimate"})
-    slot_id = coordinator.post(f"/operations/facilities/{JAIPUR}/slots", json=EARLY_D5).json()["slot_id"]
+    slot_id = approved_d5_slot(coordinator, case_id)
 
     def book(index):
         return coordinator.post(f"/operations/cases/{case_id}/book", json={

@@ -1,4 +1,6 @@
-"""Coordinator tools: update an ETA, read the dock board, add capacity, book or offer a slot, hand off.
+"""Coordinator tools: update an ETA, read the dock board, book or offer a slot, hand off.
+
+New capacity is requested from the warehouse planner (see warehouse.py).
 
 Every action runs the same rule engine the driver's chat uses. Bookings re-check the slot
 inside a locked transaction and rely on the database's unique indexes, so two people
@@ -152,6 +154,7 @@ def dock_board(shipment_id: str, principal: PrincipalDep):
             "local_date": start.date().isoformat(), "local_start": f"{start:%H:%M}",
             "window": window_text(slot, tz), "state": state,
             "is_current_booking": slot.get("shipment_id") == shipment_id,
+            "booked_shipment": slot.get("shipment_id"),
             "fits": not reasons, "reasons": [readable(code) for code in reasons],
         })
     for dock in docks:
@@ -193,43 +196,6 @@ def dock_board(shipment_id: str, principal: PrincipalDep):
         "docks": docks, "slots": slots, "fits": fits, "notes": notes, "contacts": contacts,
         "evaluated_at": now.isoformat(),
     }
-
-
-# ---------------------------------------------------------------- Add capacity
-
-class NewSlot(BaseModel):
-    dock_id: str
-    starts_at: AwareDatetime
-    ends_at: AwareDatetime
-    reason: str = Field(min_length=1, max_length=500)
-
-
-@router.post("/operations/facilities/{facility_id}/slots")
-def add_slot(facility_id: str, body: NewSlot, principal: PrincipalDep):
-    require_coordinator(principal, facility_id)
-    if body.ends_at <= body.starts_at or body.ends_at - body.starts_at > timedelta(hours=4):
-        raise HTTPException(422, "A slot must end after it starts and last at most four hours")
-    if not body.reason.strip():
-        raise HTTPException(422, "Say who agreed this capacity")
-    with write_transaction() as db:
-        if not db.execute("SELECT 1 FROM docks WHERE dock_id=? AND facility_id=?",
-                          (body.dock_id, facility_id)).fetchone():
-            raise HTTPException(422, "Dock is outside the assigned facility")
-        start, end = body.starts_at.isoformat(), body.ends_at.isoformat()
-        overlap = db.execute(
-            "SELECT slot_id FROM appointment_slots WHERE dock_id=? "
-            "AND julianday(slot_start_ts)<julianday(?) AND julianday(slot_end_ts)>julianday(?) LIMIT 1",
-            (body.dock_id, end, start),
-        ).fetchone()
-        if overlap:
-            raise HTTPException(409, f"That time overlaps slot {overlap['slot_id']} on the same dock")
-        now = _now().isoformat()
-        slot_id = "SLOT-ADD-" + uuid4().hex[:10].upper()
-        db.execute("INSERT INTO appointment_slots VALUES (?,?,?,?,?,'OPEN',NULL,?)",
-                   (slot_id, facility_id, body.dock_id, start, end, now))
-        audit(db, facility_id, principal.subject, "SLOT_ADDED", slot_id, body.model_dump(mode="json"), now)
-        return {"code": "OK", "slot_id": slot_id, "dock_id": body.dock_id,
-                "slot_start_ts": start, "slot_end_ts": end}
 
 
 # ---------------------------------------------------------------- Book for driver

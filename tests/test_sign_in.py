@@ -43,7 +43,7 @@ def test_coordinator_sign_in_rejects_driver_token(scheduling_db):
 
     with patch("httpx.request", send):
         ui = AppTest.from_file("../frontend/coordinator.py").run()
-        assert ui.header[0].value == "Coordinator sign-in"
+        assert ui.header[0].value == "Operations sign-in"
         ui.radio[0].set_value("Access token").run()
         ui.text_input[0].set_value(issue_demo_token("driver-drv015", "driver", driver_id="DRV015"))
         ui.button[0].click().run()

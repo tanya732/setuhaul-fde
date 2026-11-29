@@ -32,16 +32,18 @@ h1, h2, h3 { color: #172836; letter-spacing: -0.01em; }
 .sh-tile b { font-size:.95rem; }
 .sh-muted { color:#5d7080; font-size:.85rem; }
 .sh-note { background:#fde7ee; border-radius:10px; padding:9px 12px; margin:6px 0; font-size:.88rem; }
-.sh-board { border-collapse:separate; border-spacing:3px; width:100%; font-size:.72rem; }
-.sh-board th { color:#5d7080; font-weight:600; text-align:center; }
-.sh-board td { height:26px; border-radius:5px; text-align:center; min-width:34px; }
-.sh-board td.dock { text-align:left; font-weight:700; color:#172836; min-width:90px; }
-.sh-board tr.dim td:not(.dock) { opacity:.35; }
-.sh-free { background:#e5f4ec; } .sh-booked { background:#cfd8df; } .sh-held { background:#fbf1dc; }
-.sh-blocked { background: repeating-linear-gradient(45deg,#f2c0d4,#f2c0d4 4px,#fde7ee 4px,#fde7ee 8px); }
-.sh-none { background:#f5f8fa; }
-.sh-fit { background:#0b6e8f; color:#fff; font-weight:700; }
-.sh-mine { outline:2px solid #c2185b; outline-offset:-2px; font-weight:700; }
+.sh-board { border-collapse:separate; border-spacing:4px; width:100%; font-size:.74rem; }
+.sh-board th { color:#334155; font-weight:700; text-align:center; }
+.sh-board td { height:32px; border-radius:7px; text-align:center; min-width:40px; font-weight:700; }
+.sh-board td.dock { text-align:left; color:#172836; min-width:100px; background:transparent; }
+.sh-board tr.dim td:not(.dock) { opacity:.45; }
+.sh-free { background:#86efac; color:#14532d; }
+.sh-fit { background:#06b6d4; color:#fff; box-shadow:0 0 0 2px #0e7490 inset; }
+.sh-booked { background:#94a3b8; color:#fff; }
+.sh-held { background:#fbbf24; color:#78350f; }
+.sh-blocked { background: repeating-linear-gradient(45deg,#f472b6,#f472b6 5px,#fbcfe8 5px,#fbcfe8 10px); color:#831843; }
+.sh-none { background:#f1f5f9; }
+.sh-mine { box-shadow:0 0 0 3px #e11d48 inset; }
 .sh-legend span { margin-right:12px; font-size:.75rem; color:#5d7080; }
 .sh-legend i { display:inline-block; width:12px; height:10px; border-radius:3px; vertical-align:middle; margin-right:4px; }
 </style>
@@ -79,7 +81,7 @@ def tiles(items: list[tuple[str, str]]) -> str:
     return f'<div class="sh-tiles">{cells}</div>'
 
 
-def dock_board(board: dict) -> str:
+def dock_board(board: dict, for_load: bool = True) -> str:
     """One table per day: docks down the side, slot start times across, coloured by state."""
     docks = board["docks"]
     by_day = {}
@@ -102,7 +104,14 @@ def dock_board(board: dict) -> str:
                     row.append('<td class="sh-none"></td>')
                     continue
                 css = "sh-fit" if slot["fits"] else f'sh-{slot["state"]}'
-                mark = "✓" if slot["fits"] else ""
+                if slot["fits"]:
+                    mark = f'✓ {slot["local_start"]}'
+                elif slot["state"] == "booked" and slot.get("booked_shipment"):
+                    mark = slot["booked_shipment"].removeprefix("SHP")
+                elif slot["state"] == "held":
+                    mark = "held"
+                else:
+                    mark = ""
                 if slot["is_current_booking"]:
                     css += " sh-mine"
                     mark = "now"
@@ -110,8 +119,12 @@ def dock_board(board: dict) -> str:
                 row.append(f'<td class="{css}" title="{tip}">{mark}</td>')
             rows.append("".join(row) + "</tr>")
         parts.append(f'<table class="sh-board">{"".join(rows)}</table>')
-    legend = ('<div class="sh-legend"><span><i class="sh-fit"></i>Fits this load</span>'
-              '<span><i class="sh-free"></i>Free, doesn\'t fit</span><span><i class="sh-booked"></i>Booked</span>'
-              '<span><i class="sh-held"></i>Held</span><span><i class="sh-blocked"></i>Blocked</span>'
-              '<span><i class="sh-mine" style="background:#fff"></i>Current booking</span></div>')
+    legend = ('<div class="sh-legend">'
+              + ('<span><i class="sh-fit"></i>Fits this load</span>'
+                 '<span><i class="sh-free"></i>Free (doesn\'t fit this load)</span>' if for_load else
+                 '<span><i class="sh-free"></i>Free</span>')
+              + '<span><i class="sh-booked"></i>Booked (load no.)</span><span><i class="sh-held"></i>Held</span>'
+              '<span><i class="sh-blocked"></i>Blocked</span>'
+              + ('<span><i class="sh-mine" style="background:#fff"></i>This load\'s current booking</span>'
+                 if for_load else '') + '</div>')
     return "".join(parts) + legend
