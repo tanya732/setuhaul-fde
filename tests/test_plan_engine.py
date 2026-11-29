@@ -122,3 +122,17 @@ def test_planners_and_other_facilities_cannot_plan(scheduling_db):
     gurgaon = ops("FAC-GGN-01", "coordinator-fac-ggn-01")
     assert gurgaon.get(f"/operations/facilities/{JAIPUR}/plan").status_code == 403
     assert gurgaon.get(f"/operations/cases/{case_id}/plan").status_code == 403
+
+
+def test_truck_waiting_in_the_yard_can_be_rescheduled_but_not_bumped(scheduling_db):
+    late = api("driver", "driver-drv004", driver_id="DRV004")
+    case_id = late.post("/chat", json={"message": "I missed my 09:00 slot, waiting at the gate, sorry I'm late",
+                                       "request_id": "drv004-yard-01", "shipment_id": "SHP1004"}).json()["case_id"]
+    coordinator = ops()
+    plan = coordinator.get(f"/operations/cases/{case_id}/plan").json()
+    assert plan["options"], plan["notes"]
+    with connect() as db:
+        from backend.plan_engine import load_truck
+        from datetime import datetime, timezone
+        truck = load_truck(db, "SHP1004", datetime.now(timezone.utc))
+    assert truck.blocked_reason is None and truck.fixed_reason == "the truck is already at the facility"

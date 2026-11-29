@@ -12,7 +12,7 @@ APP_ROLES = {"driver": ("driver",), "operations": ("operations", "warehouse_plan
 ROLE_NAMES = {"driver": "Driver", "operations": "Coordinator", "warehouse_planner": "Warehouse planner"}
 SUBJECT_PREFIX = {"driver": "driver", "operations": "coordinator", "warehouse_planner": "planner"}
 DEMO_ACCOUNTS = {
-    "driver": ("DRV015", "DRV013", "DRV007", "DRV010", "DRV014", "DRV001"),
+    "driver": ("DRV015", "DRV013", "DRV007", "DRV004", "DRV012", "DRV010", "DRV014", "DRV001"),
     "operations": ("FAC-JAI-01", "FAC-GGN-01"),
 }
 

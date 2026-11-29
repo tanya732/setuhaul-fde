@@ -137,6 +137,9 @@ def confirm_hold(hold_id: str, idempotency_key: str, principal: Principal) -> di
             reasons = (evaluate_slot(snapshot, slot, allow_hold_id=hold_id).reason_codes
                        if slot else ("SLOT_UNAVAILABLE",))
             if reasons:
+                # The slot can't be used any more; let go of it so the driver can pick another.
+                db.execute("UPDATE slot_holds SET status='RELEASED',updated_at=? WHERE hold_id=? AND status='ACTIVE'",
+                           (now_iso(), hold_id))
                 return {"code": "SLOT_CONFLICT", "reason_codes": list(reasons),
                         "message": "Slot is no longer feasible or available"}
             old = current_appointment(db, hold["shipment_id"])

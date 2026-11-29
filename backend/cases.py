@@ -12,6 +12,9 @@ from .scheduling import SchedulingSnapshot, aware, evaluate_slot
 from .scheduling_store import current_appointment, load_snapshot
 
 
+PRIORITY_URGENCY = {"CRITICAL": "urgent", "HIGH": "time_sensitive", "NORMAL": "routine", "LOW": "routine"}
+
+
 def audit(db, facility_id: str, actor: str, action: str, reference: str, details: dict, now: str) -> None:
     db.execute(
         "INSERT INTO operations_audit (facility_id,actor_subject,action,reference,details_json,created_at) "
@@ -123,7 +126,11 @@ def get_or_create_case(db, shipment_id: str, principal: Principal, snapshot: Sch
     ))
     evidence = {
         "appointment": current_appointment(db, shipment_id),
-        "urgency": snapshot.policy.get("urgency", "routine"),
+        # Verified urgency if operations set one; otherwise a display default from the priority code.
+        "urgency": snapshot.policy.get("urgency") or PRIORITY_URGENCY.get(shipment.get("priority_code"), "routine"),
+        "priority": shipment.get("priority_code"),
+        "product_category": shipment.get("product_category"),
+        "refrigerated": bool(shipment.get("temperature_control_required")),
         "cargo_tags": snapshot.policy.get("tags", []),
         "handling": snapshot.policy.get("handling", []),
         "latest_unload_by": deadline,

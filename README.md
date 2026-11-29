@@ -14,6 +14,34 @@ docs/                Architecture, data audit, decisions and SQL guide
 tests/               Tool, authorization and concurrency proof
 ```
 
+## Run it (one command)
+
+```bash
+./run.sh
+```
+
+This creates `.venv` and installs the requirements on first run, copies `.env.example` to `.env` if needed, then starts the API (http://127.0.0.1:8080/docs), the driver app (http://localhost:8501) and the operations app for coordinators and warehouse planners (http://localhost:8502). Ctrl-C stops all three. Requires Python 3.12.
+
+## Library versions
+
+Tested with Python 3.12.10 and SQLite 3.51 (Python's bundled SQLite 3.53).
+
+| Library | Version | Used for |
+|---|---|---|
+| fastapi | 0.118.0 | API |
+| uvicorn | 0.37.0 | API server |
+| starlette | 0.48.0 | (installed by FastAPI) |
+| pydantic | 2.14.4 | request/response validation |
+| langchain-core | 1.6.10 | message types, tool calling |
+| langchain-openai | 1.7.2 | OpenRouter-compatible chat model (`llm` mode) |
+| streamlit | 1.67.0 | driver and operations apps |
+| httpx | 0.29.0 | app → API calls |
+| PyJWT | 2.15.1 | demo access tokens |
+| python-dotenv | 1.2.4 | `.env` loading |
+| pytest | 8.4.2 | tests |
+
+`requirements.txt` pins the direct dependencies; the table shows the exact versions the submission was tested with.
+
 ## Quick start
 
 Python 3.12 is recommended.

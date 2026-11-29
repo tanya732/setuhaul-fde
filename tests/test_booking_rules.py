@@ -53,3 +53,18 @@ def test_direct_confirmation_only_when_no_existing_booking(scheduling_db):
     assert result["code"] == "CONFIRMED"
     replay = confirm_hold(hold["hold_id"], "new-appt-confirm-001", DRIVER)
     assert replay["appointment"]["appointment_id"] == result["appointment"]["appointment_id"]
+
+
+def test_failed_confirmation_releases_the_hold_so_the_driver_can_pick_again(scheduling_db):
+    driver = Principal("driver-12", "driver", driver_id="DRV012")
+    first, second = find_feasible_slots("SHP1012", driver)["options"][:2]
+    hold = hold_slot("SHP1012", first["slot_id"], "stale-hold-0001", driver)["hold"]
+    with connect() as db:
+        db.execute(
+            "INSERT INTO receiving_closures (closure_id,facility_id,scope,dock_id,starts_at,reported_by,reason) "
+            "VALUES ('LEVELLER',?,'dock',?,?,'planner','Leveller broken')",
+            (first["facility_id"], first["dock_id"], first["slot_start_ts"]),
+        )
+    assert confirm_hold(hold["hold_id"], "stale-confirm-01", driver)["code"] == "SLOT_CONFLICT"
+    retry = hold_slot("SHP1012", second["slot_id"], "fresh-hold-00001", driver)
+    assert retry["code"] == "HELD", retry

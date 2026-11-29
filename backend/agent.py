@@ -42,7 +42,8 @@ How to work:
 CONCERN = re.compile(
     r"\b(late|delay\w*|break\s?down|broke\w*|tyre|tire|puncture\w*|accident|crash\w*|stuck|"
     r"traffic|jam|flood\w*|rain\w*|landslide|closed|closure|blocked|strike|police|sick|ill|"
-    r"injur\w*|hurt|emergency|reefer|temperature|missed|repair\w*|won'?t make|can'?t make|cannot make)\b",
+    r"injur\w*|hurt|emergency|missed|repair\w*|won'?t make|can'?t make|cannot make|"
+    r"(?:reefer|fridge|cooling|temperature)\s+(?:fail\w*|broke\w*|down|not working|alarm))\b",
     re.IGNORECASE,
 )
 
@@ -187,10 +188,37 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
     return result.get("message", "I couldn't check windows for that shipment.")
 
 
+AFTER = re.compile(r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+
+
+def earliest_from(message: str, eta: str | None) -> datetime | None:
+    """'anything after 7' -> the first 7 o'clock at or after the truck's ETA (07:00 or 19:00)."""
+    match = AFTER.search(message)
+    if not match or not eta:
+        return None
+    hour, minute, half = int(match.group(1)), int(match.group(2) or 0), (match.group(3) or "").lower()
+    if hour > 23 or minute > 59:
+        return None
+    arrival = datetime.fromisoformat(eta).astimezone(IST)
+    if half == "pm" and hour < 12:
+        hour += 12
+    elif half == "am" and hour == 12:
+        hour = 0
+    wanted = arrival.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if not half and hour < 12 and wanted < arrival:
+        wanted = wanted.replace(hour=hour + 12)
+    return wanted
+
+
 def deterministic_turn(message: str, session_id: str, request_id: str, principal: Principal,
                        trace_id: str, shipment_id: str | None = None) -> dict:
     """Offline mode: a keyword router over the same tools. Free and repeatable, but it can't
     interpret free text the way the LLM mode can."""
+    earlier = load_history(session_id, limit=2)
+    # If the last turn asked "which shipment?", the problem the driver described then still counts.
+    pending_problem = (earlier[0]["content"] if len(earlier) == 2 and earlier[0]["role"] == "human"
+                       and "Which one is this about?" in str(earlier[1]["content"])
+                       and CONCERN.search(str(earlier[0]["content"])) else None)
     append_history(session_id, "human", message)
     upper = message.upper()
     mentioned = next(iter(re.findall(r"SHP\d+", upper)), None)
@@ -235,14 +263,22 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
                           "Which one is this about? Select it above or reply with the shipment ID.")
         if shipment:
             parts = []
-            if CONCERN.search(message):
+            problem = message if CONCERN.search(message) else pending_problem
+            if problem:
                 report = run("report_problem", {"shipment_id": shipment},
-                             lambda: report_driver_problem(shipment, principal, message))
+                             lambda: report_driver_problem(shipment, principal, problem))
                 if report.get("code") == "CASE_OPEN":
                     parts.append(f"I've shared this with the operations team (case {report['case_id']}). "
                                  "A coordinator can see this conversation.")
-            result = run("find_feasible_slots", {"shipment_id": shipment},
-                         lambda: operations.find_feasible_slots(shipment, principal))
+            context = operations.shipment_context(shipment, principal).get("shipment") or {}
+            earliest = earliest_from(message, context.get("latest_eta_ts"))
+            arguments = {"shipment_id": shipment}
+            if earliest:
+                arguments["earliest_ts"] = earliest.isoformat()
+                parts.append(f"Looking only at windows from {earliest:%d %b, %H:%M} IST onwards.")
+            result = run("find_feasible_slots", arguments,
+                         lambda: operations.find_feasible_slots(shipment, principal,
+                                                                earliest.isoformat() if earliest else None))
             parts.append(_slots_answer(shipment, result))
             answer = "\n\n".join(parts)
     append_history(session_id, "ai", answer)

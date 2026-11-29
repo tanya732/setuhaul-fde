@@ -43,7 +43,8 @@ class Truck:
     rank: int
     perishable: bool
     category: str
-    fixed_reason: str | None = None
+    fixed_reason: str | None = None     # can't be pushed aside for someone else
+    blocked_reason: str | None = None   # can't be changed at all
     tz: str = "Asia/Kolkata"
 
     @property
@@ -72,12 +73,15 @@ def load_truck(db, shipment_id: str, now: datetime) -> Truck | None:
     category = shipment.get("product_category") or "general cargo"
     perishable = bool(shipment["temperature_control_required"]) or "perishable" in policy.get("tags", []) \
         or any(word in category.lower() for word in PERISHABLE_WORDS)
-    fixed = None
-    if shipment.get("gate_in_ts") or shipment["current_status"] in FIXED_STATUSES:
-        fixed = "the truck is already at the facility"
+    blocked = None
+    if shipment["current_status"] in {"IN_DOCK", "UNLOADING", "COMPLETED", "CANCELLED"}:
+        blocked = "the load is already being unloaded, finished or cancelled"
     elif appointment and (appointment["locked"] or appointment["appointment_status"] not in REPLACEABLE_STATUSES):
-        fixed = "the booking is locked or in progress"
-    return Truck(shipment_id, snapshot, appointment, slot, rank, perishable, category, fixed,
+        blocked = "the booking is locked or in progress"
+    # A truck waiting in the yard can be given a new slot, but is never bumped for someone else.
+    fixed = blocked or ("the truck is already at the facility"
+                        if shipment.get("gate_in_ts") or shipment["current_status"] in FIXED_STATUSES else None)
+    return Truck(shipment_id, snapshot, appointment, slot, rank, perishable, category, fixed, blocked,
                  snapshot.facility["timezone"])
 
 
@@ -131,8 +135,8 @@ def options_for(db, target: Truck, now: datetime, overlay: dict | None = None,
                 busy: set | None = None, cache: dict | None = None) -> tuple[list[Option], list[str]]:
     """Ranked ways to get `target` a slot. Returns (options, notes)."""
     overlay, busy, cache = dict(overlay or {}), set(busy or ()), cache if cache is not None else {}
-    if target.fixed_reason:
-        return [], [f"{target.shipment_id} can't be moved: {target.fixed_reason}."]
+    if target.blocked_reason:
+        return [], [f"{target.shipment_id} can't be moved: {target.blocked_reason}."]
     arrival = target.snapshot.arrival
     if arrival is None or target.snapshot.eta_confidence in {"LOW", "UNKNOWN"}:
         return [], ["The arrival time isn't confirmed. Update the ETA first."]
@@ -206,10 +210,22 @@ def as_dict(option: Option) -> dict:
             "explanation": option.explanation}
 
 
-def plan_facility(db, targets: list[str], now: datetime) -> dict:
-    """Greedy plan across several late trucks: highest priority first, each takes its best option."""
+ORDERINGS = {
+    # Our policy: highest priority first, then whoever arrives first.
+    "priority": lambda t, now: (-t.rank, t.snapshot.arrival or now),
+    # Simple dispatch rules, for comparison.
+    "earliest_eta": lambda t, now: (t.snapshot.arrival or now,),
+}
+
+
+def plan_facility(db, targets: list[str], now: datetime, order: str = "priority") -> dict:
+    """Greedy plan across several late trucks: each truck in turn takes its best option.
+
+    `order` "priority" (the policy), "earliest_eta", or "as_given" (e.g. first-come, first-served).
+    """
     trucks = [t for t in (load_truck(db, sid, now) for sid in targets[:BATCH_LIMIT]) if t]
-    trucks.sort(key=lambda t: (-t.rank, t.snapshot.arrival or now))
+    if order != "as_given":
+        trucks.sort(key=lambda t: ORDERINGS[order](t, now))
     overlay, busy, cache, moves, unplaced, explanation = {}, set(), {}, [], [], []
     for truck in trucks:
         cache[truck.shipment_id] = truck
@@ -242,8 +258,9 @@ def validate_plan(db, moves: list[dict], now: datetime) -> tuple[list[tuple[Truc
         current = truck.appointment["appointment_id"] if truck.appointment else None
         if current != move.get("appointment_id"):
             problems.append(f"{truck.shipment_id}'s booking changed since the plan was made")
-        if truck.fixed_reason:
-            problems.append(f"{truck.shipment_id} can't be moved: {truck.fixed_reason}")
+        reason = truck.fixed_reason if move.get("role") == "displaced" else truck.blocked_reason
+        if reason:
+            problems.append(f"{truck.shipment_id} can't be moved: {reason}")
         if truck.current_slot:
             overlay.setdefault(truck.current_slot["slot_id"], None)
     for move in moves:

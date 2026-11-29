@@ -133,3 +133,13 @@ def test_llm_mode_reports_the_problem_through_a_tool(scheduling_db, monkeypatch)
 def test_supplied_snapshot_cannot_be_opened_for_writing():
     with pytest.raises(ProtectedDatabaseError):
         connect(SNAPSHOT_DB)
+
+
+def test_problem_described_before_naming_the_shipment_is_still_reported(scheduling_db):
+    driver = api("driver", "driver-drv004", driver_id="DRV004")
+    first = say(driver, "Stuck in traffic near Kotputli, running late")
+    assert "Which one is this about?" in first["answer"] and not first.get("case_id")
+    second = say(driver, "It's SHP1020", "SHP1020")
+    assert second["case_id"]
+    messages = coordinator().get(f"/cases/{second['case_id']}/messages").json()
+    assert any(m["message"] == "Driver report: Stuck in traffic near Kotputli, running late" for m in messages)
