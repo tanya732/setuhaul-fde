@@ -93,6 +93,20 @@ Each open case has six views: **Conversation**, **Find a slot**, **Update ETA**,
 5. **Book for driver**, which swaps the booking immediately, or **Offer to driver**, which holds the slot for 15 minutes until the driver taps **Accept slot**. Both re-check the slot in a locked transaction, tell the driver, and resolve the case.
 6. If nothing can be booked, record a **Hand-off** (cold storage, another receiver, dispatch reroute) with the next update time. The case stays open.
 
+### Suggest a plan
+
+The **Suggest a plan** view ranks ways to get a late truck a slot. It uses transparent rules, not a language model:
+
+- Priority comes from the shipment's priority code (Critical > High > Normal > Low), raised by a verified urgency if a coordinator sets one with a reason. Urgent and emergency loads also need a verified unload deadline.
+- A booking may be pushed later only to make room for a higher-priority load: at most 12 hours for perishable goods (refrigerated, tagged perishable, or a food category), 24 hours for anything else. Verified deadlines are never broken. Trucks at the gate or on the dock never move.
+- Score, lower is better: priority × minutes the truck waits, plus priority × minutes another booking is pushed (doubled for perishable goods), plus 120 points for each other driver whose booking changes.
+
+Options are a free slot or a swap with one lower-priority booking. **Plan every open case** handles several late trucks at once, highest priority first. Applying a plan re-checks every move and commits them together. Each moved driver gets a message saying what changed and why. In `llm` mode the model may reword that message, but the times and docks always come from the database.
+
+The planner can **Publish a day**, which opens every dock's usual hourly windows for that date in one approval, so a truck that is a day late doesn't need a one-off slot.
+
+The operations and driver screens check for changes every 15 seconds (`SETUHAUL_UI_REFRESH_SECONDS`, 0 to switch off) and show a notice when a driver writes, a planner answers, a slot is offered or a booking moves.
+
 ### Warehouse planner
 
 Planners sign in to the same operations app (choose **Warehouse planner** on the sign-in screen) and get a different screen:

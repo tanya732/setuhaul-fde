@@ -66,8 +66,21 @@ def show_requests():
 
 
 def show_board(facility_id):
+    board = request("GET", f"/warehouse/facilities/{facility_id}/board")
+    days = sorted({slot["local_date"] for slot in board["slots"]})
+    with st.container(border=True):
+        st.markdown("**Publish a day**")
+        st.caption("Opens every dock's usual hourly windows for one day, in one approval. "
+                   f"Published so far: {', '.join(days) or 'none'}.")
+        next_day = (datetime.fromisoformat(days[-1]) + timedelta(days=1)).date() if days else datetime.now(IST).date()
+        pick, go = st.columns([2, 1], vertical_alignment="bottom")
+        day = pick.date_input("Day to publish", value=next_day, key="publish-day")
+        if go.button("Publish day", type="primary"):
+            result = request("POST", f"/warehouse/facilities/{facility_id}/days/{day.isoformat()}/publish")
+            _flash("success", f'{day:%d %b} published: {result["created"]} slots opened'
+                              + (f', {result["skipped"]} already existed.' if result["skipped"] else "."))
     st.caption("Every dock and slot at the facility. Hover a cell for its time.")
-    html(theme.dock_board(request("GET", f"/warehouse/facilities/{facility_id}/board"), for_load=False))
+    html(theme.dock_board(board, for_load=False))
 
 
 def show_closures(facility_id):
@@ -105,10 +118,28 @@ def show_closures(facility_id):
                 _flash("success", "Closure reported. Slot searches now avoid it.")
 
 
+@st.fragment(run_every=theme.REFRESH)
+def watch_requests():
+    try:
+        pending = tuple(item["request_id"] for item in
+                        request("GET", "/warehouse/capacity-requests", params={"status": "PENDING"}))
+    except Exception:
+        return
+    previous = st.session_state.get("planner_signature")
+    st.session_state.planner_signature = pending
+    if previous is not None and previous != pending:
+        if set(pending) - set(previous):
+            st.session_state.planner_toast = "New capacity request"
+        st.rerun()
+
+
 def show_planner(account):
     facility_id = account["facility_id"]
     html(f'<div class="sh-bar"><b>Warehouse · {escape(facility_id)}</b>'
          f'<span class="sh-muted">Signed in as {escape(account["subject"])}</span></div>')
+    watch_requests()
+    if toast := st.session_state.pop("planner_toast", None):
+        st.toast(toast)
     if note := st.session_state.pop("planner_flash", None):
         getattr(st, note[0])(note[1])
     view = st.segmented_control("Planner view", ["Capacity requests", "Dock day view", "Closures"],

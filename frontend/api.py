@@ -38,7 +38,8 @@ def request(method, path, *, token=None, **kwargs):
         message = "Could not reach the SetuHaul API. Check that FastAPI is running, then retry."
     except httpx.HTTPStatusError:
         detail = response.json().get("detail") if response.headers.get("content-type", "").startswith("application/json") else None
-        if status == 409 and isinstance(detail, dict):
+        # Rule-engine refusals come back as data with plain-language reasons, not as errors.
+        if status in {409, 422} and isinstance(detail, dict) and detail.get("code"):
             return detail
         if status == 401:
             message = "This access token is missing, invalid, or expired."

@@ -15,7 +15,8 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .auth import Principal, PrincipalDep, require_coordinator
 from .cases import add_message, audit, get_case
 from .db import connect, row_dict, write_transaction
-from .scheduling import aware
+from .scheduling import aware, evaluate_slot, readable
+from .scheduling_store import load_snapshot
 
 
 router = APIRouter()
@@ -54,6 +55,24 @@ def create_slot(db, facility_id: str, dock_id: str, starts: datetime, ends: date
     audit(db, facility_id, actor, "SLOT_ADDED", slot_id,
           {"dock_id": dock_id, "starts_at": starts.isoformat(), "ends_at": ends.isoformat(), "reason": reason}, now)
     return slot_id
+
+
+# A brand-new slot can't already be booked or held, and the planner's approval verifies the day.
+NOT_APPLICABLE_TO_NEW_SLOT = {"SLOT_OCCUPIED", "SLOT_HELD", "SCHEDULE_UNVERIFIED"}
+
+
+def would_fit(db, shipment_id: str, dock_id: str, starts: datetime, ends: datetime, now: datetime) -> list[str]:
+    """Run the rule engine on a slot that doesn't exist yet."""
+    snapshot = load_snapshot(db, shipment_id, now)
+    dock = dict(db.execute("SELECT * FROM docks WHERE dock_id=?", (dock_id,)).fetchone())
+    candidate = {"slot_id": "PROPOSED", "facility_id": dock["facility_id"], "dock_id": dock_id,
+                 "dock_code": dock["dock_code"], "dock_type": dock["dock_type"],
+                 "supports_refrigerated": dock["supports_refrigerated"],
+                 "max_vehicle_weight_kg": dock["max_vehicle_weight_kg"], "dock_status": dock["dock_status"],
+                 "slot_start_ts": starts.isoformat(), "slot_end_ts": ends.isoformat(), "slot_status": "OPEN",
+                 "appointment_id": None, "shipment_id": None, "hold_id": None}
+    return [code for code in evaluate_slot(snapshot, candidate).reason_codes
+            if code not in NOT_APPLICABLE_TO_NEW_SLOT]
 
 
 def _public(row: dict, tz: str) -> dict:
@@ -97,8 +116,12 @@ def request_capacity(case_id: str, body: CapacityRequest, principal: PrincipalDe
         if db.execute("SELECT 1 FROM capacity_requests WHERE case_id=? AND status='PENDING'", (case_id,)).fetchone():
             raise HTTPException(409, "This case already has a request waiting for the planner")
         _check_window(db, case["facility_id"], body.dock_id, body.starts_at, body.ends_at)
-        urgency = json.loads(case["evidence_json"]).get("urgency", "routine")
         now = _now()
+        # Don't ask the planner for a slot this truck could never use.
+        reasons = would_fit(db, case["shipment_id"], body.dock_id, body.starts_at, body.ends_at, now)
+        if reasons:
+            raise HTTPException(422, {"code": "WOULD_NOT_FIT", "reasons": [readable(r) for r in reasons]})
+        urgency = json.loads(case["evidence_json"]).get("urgency", "routine")
         answer_by = now + timedelta(minutes=15 if urgency in {"urgent", "emergency"} else 30)
         request_id = "CAP-" + uuid4().hex[:10].upper()
         db.execute(
@@ -218,6 +241,40 @@ def add_slot(facility_id: str, body: PlannerSlot, principal: PrincipalDep):
         slot_id = create_slot(db, facility_id, body.dock_id, body.starts_at, body.ends_at,
                               principal.subject, body.reason.strip(), _now().isoformat())
         return {"code": "OK", "slot_id": slot_id}
+
+
+@router.post("/warehouse/facilities/{facility_id}/days/{local_date}/publish")
+def publish_day(facility_id: str, local_date: str, principal: PrincipalDep):
+    """Open a whole day of standard slots in one approval: each dock gets its usual hourly windows."""
+    require_planner(principal, facility_id)
+    try:
+        day = datetime.fromisoformat(local_date).date()
+    except ValueError as exc:
+        raise HTTPException(422, "Use a date like 2026-08-05") from exc
+    with write_transaction() as db:
+        facility = dict(db.execute("SELECT * FROM facilities WHERE facility_id=?", (facility_id,)).fetchone())
+        tz = ZoneInfo(facility["timezone"])
+        now = _now().isoformat()
+        created, skipped = 0, 0
+        for dock in db.execute("SELECT dock_id FROM docks WHERE facility_id=? AND dock_status='ACTIVE'",
+                               (facility_id,)).fetchall():
+            # Reuse the dock's existing pattern of start times; otherwise every hour the facility is open.
+            starts = sorted({aware(row["slot_start_ts"]).astimezone(tz).strftime("%H:%M") for row in db.execute(
+                "SELECT slot_start_ts FROM appointment_slots WHERE dock_id=?", (dock["dock_id"],))})
+            if not starts:
+                open_hour, close_hour = int(facility["open_time"][:2]), int(facility["close_time"][:2])
+                starts = [f"{hour:02d}:00" for hour in range(open_hour, close_hour)]
+            for start in starts:
+                begin = datetime.combine(day, datetime.strptime(start, "%H:%M").time(), tz)
+                try:
+                    create_slot(db, facility_id, dock["dock_id"], begin, begin + timedelta(hours=1),
+                                principal.subject, f"Published day {day.isoformat()}", now)
+                    created += 1
+                except HTTPException:
+                    skipped += 1
+        audit(db, facility_id, principal.subject, "DAY_PUBLISHED", day.isoformat(),
+              {"created": created, "skipped": skipped}, now)
+        return {"code": "OK", "date": day.isoformat(), "created": created, "skipped": skipped}
 
 
 @router.get("/warehouse/facilities/{facility_id}/board")

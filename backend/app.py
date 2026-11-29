@@ -15,6 +15,7 @@ from .models import ChatRequest, ConfirmRequest, DemoTokenRequest, HoldRequest
 from .observability import event, new_trace_id
 from .coordinator_tools import router as coordinator_router
 from .operations_api import link_case, router as operations_router
+from .plans_api import router as plans_router
 from .warehouse import router as warehouse_router
 from .scheduling_store import load_snapshot
 from .tools import active_shipments, confirm_hold, find_feasible_slots, hold_slot, release_hold
@@ -34,6 +35,7 @@ app = FastAPI(title="SetuHaul Driver Exception API", version="1.0.0", lifespan=l
 app.include_router(operations_router)
 app.include_router(coordinator_router)
 app.include_router(warehouse_router)
+app.include_router(plans_router)
 
 
 @app.middleware("http")

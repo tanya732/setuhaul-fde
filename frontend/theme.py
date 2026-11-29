@@ -1,4 +1,5 @@
 """Calm light styling shared by the driver app and the operations inbox."""
+import os
 from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
@@ -7,6 +8,8 @@ import streamlit as st
 
 
 IST = ZoneInfo("Asia/Kolkata")
+# Screens check for changes this often. 0 turns auto-refresh off (the tests do this).
+REFRESH = int(os.getenv("SETUHAUL_UI_REFRESH_SECONDS", "15")) or None
 ACCENT = "#0b6e8f"
 
 CSS = """

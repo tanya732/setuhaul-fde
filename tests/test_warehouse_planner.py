@@ -107,3 +107,19 @@ def test_planner_signs_in_to_the_operations_app_and_approves(scheduling_db):
         next(b for b in ui.button if b.label == "Approve").click().run()
         assert not ui.exception and not ui.error
     assert ops().get("/operations/shipments/SHP1015/board").json()["fits"]
+
+
+def test_request_for_a_slot_the_truck_cannot_use_is_refused_with_the_reason(scheduling_db):
+    driver, coordinator, case_id = open_drv015_case()
+    coordinator.put("/operations/shipments/SHP1015/eta", json={
+        "eta": "2026-08-05T18:30:00+05:30", "source": "driver", "confidence": "MEDIUM", "note": "24 h late"})
+    too_early = ask(coordinator, case_id)  # 05 Aug 06:00, but the truck arrives 18:30
+    assert too_early.status_code == 422
+    assert "it starts before the truck can arrive" in too_early.json()["detail"]["reasons"]
+    wrong_dock = ask(coordinator, case_id, key="cap-ask-wrong-dock", dock_id="DOCK-JAI-D1",
+                     starts_at="2026-08-05T19:00:00+05:30", ends_at="2026-08-05T20:00:00+05:30")
+    assert "the load needs a refrigerated dock" in wrong_dock.json()["detail"]["reasons"]
+    workable = ask(coordinator, case_id, key="cap-ask-workable",
+                   starts_at="2026-08-05T19:00:00+05:30", ends_at="2026-08-05T20:00:00+05:30")
+    assert workable.status_code == 200, workable.text
+    assert planner().get("/warehouse/capacity-requests").json()[0]["window"] == "05 Aug, 19:00–20:00 IST"

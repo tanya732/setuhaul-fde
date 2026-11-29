@@ -41,6 +41,31 @@ state = st.session_state
 state.setdefault("workflows", {})
 
 
+from frontend.theme import REFRESH
+
+
+@st.fragment(run_every=REFRESH)
+def watch_driver():
+    """Show coordinator replies, offers and booking changes without a manual refresh."""
+    try:
+        signature = (len(request("GET", "/driver/conversation")),
+                     tuple(item["offer_id"] for item in request("GET", "/driver/offers")))
+    except RequestError:
+        return
+    previous = state.get("driver_signature")
+    state.driver_signature = signature
+    if previous is not None and previous != signature:
+        state.driver_toast = ("Operations is holding a slot for you" if len(signature[1]) > len(previous[1])
+                              else "New update from operations")
+        st.rerun()
+
+
+watch_driver()
+if toast := state.pop("driver_toast", None):
+    st.toast(toast)
+
+
+
 def local_time(value):
     return datetime.fromisoformat(value).astimezone(IST)
 
