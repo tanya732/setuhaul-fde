@@ -12,6 +12,7 @@ Division of labour
 """
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from hashlib import sha1
 from zoneinfo import ZoneInfo
@@ -24,10 +25,13 @@ from .clock import operating_now
 from .config import settings
 from .coordinator_tools import dock_board
 from .db import connect, write_transaction
+from .driver_times import (
+    CLOCK, CLAUSES, WINDOW_REQUEST, SlotPreference, arrival_evidence, clock_time, declared_arrival, latest_slot_preference,
+)
 from .observability import event
 from .plan_engine import load_truck, options_for, window
-from .scheduling import aware
-from .warehouse import first_capacity_window, would_fit
+from .scheduling import DOCK_FIT_REASONS, SchedulingSnapshot, aware, rank_slots, readable, rules_on
+from .warehouse import MAX_SLOT, capacity_window_reasons, first_capacity_window
 
 
 router = APIRouter()
@@ -37,7 +41,7 @@ NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "fiv
 AMOUNT = "|".join(sorted(NUMBER_WORDS, key=len, reverse=True))
 DURATION = re.compile(rf"\b(\d+(?:\.\d+)?|{AMOUNT})\s*(hours?|hrs?|h|minutes?|mins?|min|days?)\b", re.IGNORECASE)
 HALF_HOUR = re.compile(r"\bhalf\s+(?:an?\s+)?hour\b", re.IGNORECASE)
-CLOCK = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*(?:slot|appointment|booking|window|dock))", re.IGNORECASE)
+DELAY = re.compile(r"\b(?:late|behind|delayed)\b", re.IGNORECASE)
 CAUSES = (("BREAKDOWN", r"tyre|tire|puncture|breakdown|broke|engine|repair"),
           ("WEATHER", r"rain|flood|storm|landslide|fog"),
           ("ROUTE_ISSUE", r"road|tree|blocked|closure|closed|accident|diversion|police"),
@@ -53,25 +57,22 @@ def cause_of(text: str) -> str:
 
 
 def parse_eta(text: str, eta_on_file: datetime) -> tuple[datetime, str] | None:
-    """Turn what a driver wrote into a new ETA, or None. An explicit time beats a delay."""
-    clock = CLOCK.search(text)
-    if clock:
-        hour, minute = int(clock.group(1)), int(clock.group(2))
-        base = eta_on_file.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        # The earliest occurrence of that clock time that isn't clearly before the ETA on file.
-        for days in range(-1, 3):
-            candidate = base + timedelta(days=days)
-            if candidate >= eta_on_file - timedelta(hours=1):
-                return candidate, f"a clock time ({clock.group(0)})"
-    if HALF_HOUR.search(text):
-        return eta_on_file + timedelta(minutes=30), "a delay of half an hour"
-    match = DURATION.search(text)
-    if match:
-        raw, unit = match.group(1).lower(), match.group(2).lower()
-        amount = float(NUMBER_WORDS.get(raw, raw))
-        delta = (timedelta(days=amount) if unit.startswith("d") else
-                 timedelta(hours=amount) if unit.startswith("h") else timedelta(minutes=amount))
-        return eta_on_file + delta, f"a delay of {match.group(0)}"
+    """Read an arrival statement or a reported delay relative to the ETA on file."""
+    eta = declared_arrival(text, eta_on_file, earlier_tolerance=timedelta(hours=1))
+    if eta is not None:
+        return eta, f"an arrival time of {eta:%H:%M}"
+    for clause in CLAUSES.split(text):
+        if not DELAY.search(clause) or WINDOW_REQUEST.search(clause):
+            continue
+        if HALF_HOUR.search(clause):
+            return eta_on_file + timedelta(minutes=30), "a delay of half an hour"
+        match = DURATION.search(clause)
+        if match:
+            raw, unit = match.group(1).lower(), match.group(2).lower()
+            amount = float(NUMBER_WORDS.get(raw, raw))
+            delta = (timedelta(days=amount) if unit.startswith("d") else
+                     timedelta(hours=amount) if unit.startswith("h") else timedelta(minutes=amount))
+            return eta_on_file + delta, f"a delay of {match.group(0)}"
     return None
 
 
@@ -92,6 +93,78 @@ def reply_draft(state: str, detail: str = "") -> str:
     }[state]
 
 
+def receiving_window(dock_code: str, start: datetime, end: datetime, tz: ZoneInfo) -> str:
+    return f"{start.astimezone(tz):%d %b, %H:%M}–{end.astimezone(tz):%H:%M %Z} · dock {dock_code}"
+
+
+def driver_reply(case_id: str, title: str, why: str, message: str) -> dict:
+    return action("message_driver", title, why, {
+        "method": "POST", "path": f"/cases/{case_id}/messages", "body": {"message": message},
+    }, editable="message")
+
+
+def requested_window_notes(db, snapshot: SchedulingSnapshot, docks: list[dict],
+                           preference: SlotPreference) -> list[str]:
+    if not preference.exact:
+        return [f"No safe receiving window matches the driver's request for {preference.label}."]
+    facility = snapshot.facility
+    unload = snapshot.shipment["expected_unload_min"]
+    hours = f"Receiving hours are {facility['open_time'][:5]}–{facility['close_time'][:5]} {preference.start:%Z}."
+    last_start = rules_on(snapshot, preference.start.date().isoformat()).get("LAST_NEW_START_TIME")
+    if last_start:
+        hours += f" The last start is {last_start[:5]} {preference.start:%Z}."
+    length = timedelta(minutes=unload)
+    finish = preference.start + length
+    notes = [f"{hours} This load needs {unload} minutes to unload and would finish at {finish:%H:%M %Z}."]
+    if length > MAX_SLOT:
+        return notes + ["The load needs more than four hours. The warehouse must arrange its unloading."]
+    for dock in docks:
+        reasons = capacity_window_reasons(db, snapshot, {**dock, "facility_id": facility["facility_id"]},
+                                          preference.start, preference.start + length)
+        if reasons and not DOCK_FIT_REASONS.intersection(reasons):
+            notes.append(f"Dock {dock['dock_code']} at {preference.label} is unavailable because "
+                         + " and ".join(readable(code) for code in reasons) + ".")
+    return notes
+
+
+def alternate_reply(db, truck, case_id: str, preference: SlotPreference, tz: ZoneInfo,
+                    pending: dict | None, counter_offer: tuple | None, allow_new_capacity: bool) -> dict | None:
+    """Ask the driver about an alternative before proposing that it be booked or requested."""
+    snapshot = truck.snapshot
+    if truck.blocked_reason:
+        return None
+    slot = next((s for s in rank_slots(snapshot) if aware(s["slot_start_ts"]) >= preference.start), None)
+    if slot:
+        label = f"{window(slot, truck.tz)} · dock {slot['dock_code']}"
+        status = f"The next available option is {label}."
+    elif pending:
+        start, end = aware(pending["starts_at"]), aware(pending["ends_at"])
+        dock = db.execute("SELECT * FROM docks WHERE dock_id=?", (pending["dock_id"],)).fetchone()
+        if capacity_window_reasons(db, snapshot, dock, start, end):
+            return None
+        label = receiving_window(pending["dock_code"], start, end, tz)
+        status = f"The warehouse is reviewing {label} as an alternative."
+    elif counter_offer:
+        dock, start, end = counter_offer
+        label = receiving_window(dock["dock_code"], start, end, tz)
+        status = f"The warehouse planner suggested {label}."
+    elif allow_new_capacity:
+        candidate = first_capacity_window(db, snapshot, not_before=preference.start)
+        if not candidate:
+            return None
+        dock, start, end = candidate
+        label = receiving_window(dock["dock_code"], start, end, tz)
+        status = f"The next window we could ask the warehouse to open is {label}."
+    else:
+        return None
+    return driver_reply(
+        case_id, f"Ask the driver if {label} works",
+        "Confirm the driver's preference before requesting or booking a different window.",
+        f"We couldn't offer the time you requested. {status} Would that work for you? "
+        "Please confirm the date and time that works.",
+    )
+
+
 def build(db, case: dict, principal, now: datetime) -> dict:
     """Facts plus candidate steps, all computed by rules."""
     shipment_id = case["shipment_id"]
@@ -105,14 +178,21 @@ def build(db, case: dict, principal, now: datetime) -> dict:
         "SELECT created_at FROM operations_audit WHERE action='ETA_UPDATED' AND reference=? AND created_at>=? "
         "ORDER BY event_id", (shipment_id, case["created_at"]))]
     requests = [dict(r) for r in db.execute(
-        "SELECT * FROM capacity_requests WHERE case_id=? ORDER BY created_at DESC", (case_id,))]
+        "SELECT r.*,d.dock_code FROM capacity_requests r JOIN docks d USING(dock_id) "
+        "WHERE case_id=? ORDER BY created_at DESC,r.rowid DESC", (case_id,))]
     driver_says = [m for m in messages if m["author_type"] == "driver"]
-    last_driver = driver_says[-1] if driver_says else None
+    eta_on_file = aware(ship["eta"]).astimezone(tz) if ship["eta"] else None
+    preference = latest_slot_preference(
+        (m["message"] for m in reversed(driver_says)),
+        aware(truck.snapshot.shipment["original_eta_ts"]).astimezone(tz), eta_on_file,
+    )
     facts = {
         "shipment": shipment_id, "driver": ship["driver_id"], "priority": truck.snapshot.shipment["priority_code"],
         "goods": truck.category, "perishable": truck.perishable, "refrigerated": ship["refrigerated"],
         "weight_kg": ship["load_weight_kg"], "unload_minutes": ship["unload_minutes"],
         "eta_on_file": ship["eta"], "eta_source": ship["eta_source"], "eta_confidence": ship["eta_confidence"],
+        "requested_slot": preference.label if preference else None,
+        "arrival_statement": None,
         "current_booking": window(truck.current_slot, truck.tz) + f" · dock {truck.current_slot['dock_code']}"
         if truck.current_slot else None,
         "unload_by": ship["latest_unload_by"], "urgency": ship["urgency"],
@@ -121,17 +201,19 @@ def build(db, case: dict, principal, now: datetime) -> dict:
         "board_notes": board["notes"],
     }
     actions, notes = [], []
-    eta_on_file = aware(ship["eta"]) if ship["eta"] else None
 
     # 1. A new ETA the driver has given us that isn't on file yet.
-    stale_eta = bool(eta_events) and last_driver is not None and eta_events[-1] > last_driver["created_at"]
     proposed = None
     arrived = bool(truck.snapshot.shipment.get("gate_in_ts"))   # already here: nothing to re-estimate
-    if eta_on_file and not stale_eta and not arrived:
+    if eta_on_file and not arrived:
+        last_eta_update = aware(eta_events[-1]) if eta_events else None
         for message in reversed(driver_says):
-            proposed = parse_eta(message["message"], eta_on_file.astimezone(tz))
-            if proposed:
-                said = message["message"]
+            if last_eta_update and aware(message["created_at"]) <= last_eta_update:
+                break
+            said = message["message"]
+            proposed = parse_eta(said, eta_on_file)
+            facts["arrival_statement"] = arrival_evidence(said)
+            if proposed or facts["arrival_statement"]:
                 break
     if proposed and proposed[0] == eta_on_file and ship["eta_confidence"] in {"HIGH", "MEDIUM"}:
         proposed = None
@@ -162,9 +244,12 @@ def build(db, case: dict, principal, now: datetime) -> dict:
     # 2. A slot the planner approved that now fits.
     latest = requests[0] if requests else None
     approved = next((r for r in requests if r["status"] == "APPROVED"), None)
+    approved_slot = None
     if approved:
         slot = next((s for s in board["slots"] if s["slot_id"] == approved["slot_id"]), None)
-        if slot and slot["fits"]:
+        if (slot and slot["fits"] and not truck.blocked_reason
+                and (not preference or preference.allows(aware(slot["slot_start_ts"])))):
+            approved_slot = slot
             actions.append(action(
                 "book_slot", f"Book {slot['window']} · dock {slot['dock_code']} for the driver",
                 "The warehouse planner approved this slot and it fits the load.",
@@ -172,7 +257,11 @@ def build(db, case: dict, principal, now: datetime) -> dict:
                     "slot_id": slot["slot_id"], "reason": "Planner-approved slot, suggested by the copilot"}}))
 
     # 3. Ways to place the truck with the existing capacity.
-    options, plan_notes = options_for(db, truck, now)
+    target_truck = truck
+    if preference:
+        matching_slots = tuple(s for s in truck.snapshot.slots if preference.allows(aware(s["slot_start_ts"])))
+        target_truck = replace(truck, snapshot=replace(truck.snapshot, slots=matching_slots))
+    options, plan_notes = options_for(db, target_truck, now)
     booked_by_step = {a["call"]["body"]["slot_id"] for a in actions if a["kind"] == "book_slot"}
     options = [o for o in options if not (len(o.moves) == 1 and o.moves[0]["to_slot_id"] in booked_by_step)]
     for option in options[:2]:
@@ -185,41 +274,64 @@ def build(db, case: dict, principal, now: datetime) -> dict:
             {"method": "POST", "path": "/operations/plans/apply", "body": {
                 "moves": [{k: m[k] for k in ("shipment_id", "appointment_id", "to_slot_id", "role")}
                           for m in option.moves], "reason": f"Copilot-suggested plan: {title}"[:300]}}))
-    notes += plan_notes if not options and not approved else []
+    if not options and not approved_slot and (not preference or truck.blocked_reason):
+        notes.extend(plan_notes)
 
     # 4. No option: ask the planner, or follow up on the planner's answer.
     pending = next((r for r in requests if r["status"] == "PENDING"), None)
+    pending_matches = pending and (not preference or preference.allows(aware(pending["starts_at"])))
     if pending:
         overdue = aware(pending["answer_by"]) <= now
         notes.append("The planner hasn't answered in time. Call them." if overdue else
                      "Waiting for the warehouse planner's answer.")
-        actions.append(action("message_driver", "Tell the driver the warehouse is being asked",
-                              "Keeps the driver informed while the planner answers.",
-                              {"method": "POST", "path": f"/cases/{case_id}/messages",
-                               "body": {"message": reply_draft("planner")}}, editable="message"))
-    elif not options and not (approved and any(a["kind"] == "book_slot" for a in actions)):
-        suggestion = None
+        if not pending_matches:
+            label = receiving_window(pending["dock_code"], aware(pending["starts_at"]), aware(pending["ends_at"]), tz)
+            notes.append(f"The open planner request is for {label}. Ask the driver before proceeding with that window.")
+    if pending_matches:
+        actions.append(driver_reply(case_id, "Tell the driver the warehouse is being asked",
+                                    "Keeps the driver informed while the planner answers.", reply_draft("planner")))
+    elif not options and not approved_slot and not truck.blocked_reason:
+        suggestion, counter_offer = None, None
         automatic_rejected = latest and latest["status"] == "REJECTED" and latest["requested_by"] == "setuhaul"
         if latest and latest["status"] == "REJECTED" and latest["suggested_start"]:
             dock_id = latest["dock_id"]
             begin, end = aware(latest["suggested_start"]), aware(latest["suggested_end"])
-            if not would_fit(db, shipment_id, dock_id, begin, end, now):
-                dock = next(d for d in board["docks"] if d["dock_id"] == dock_id)
-                suggestion = (dock, begin, end, "The planner rejected the first time but suggested this one.")
+            dock = db.execute("SELECT * FROM docks WHERE dock_id=?", (dock_id,)).fetchone()
+            if not capacity_window_reasons(db, truck.snapshot, dock, begin, end):
+                if not preference or preference.allows(begin):
+                    suggestion = (dock, begin, end, "The planner rejected the first time but suggested this one.")
+                else:
+                    counter_offer = (dock, begin, end)
         if suggestion is None and not automatic_rejected:
-            found = first_capacity_window(db, truck.snapshot)
+            found = first_capacity_window(db, truck.snapshot, preference=preference)
             if found:
-                suggestion = (*found, "No existing slot fits. This is the earliest window on a suitable dock "
-                                      "that passes every rule.")
+                why = ("This window matches the driver's request and fits the load and dock schedule."
+                       if preference else "No existing slot fits. This is the earliest window on a suitable dock "
+                                          "that passes every rule.")
+                suggestion = (*found, why)
         if suggestion:
             dock, begin, end, why = suggestion
-            local = begin.astimezone(tz)
-            actions.append(action(
-                "request_capacity", f"Ask the planner for {local:%d %b, %H:%M}–{end.astimezone(tz):%H:%M} · dock {dock['dock_code']}",
-                why, {"method": "POST", "path": f"/operations/cases/{case_id}/capacity-requests", "body": {
-                    "dock_id": dock["dock_id"], "starts_at": begin.isoformat(), "ends_at": end.isoformat(),
-                    "note": f"{facts['goods']} load {shipment_id}, arriving {eta_on_file:%d %b, %H:%M}"[:300]}}))
-        else:
+            label = receiving_window(dock["dock_code"], begin, end, tz)
+            if pending:
+                notes.append(f"{label} fits the driver's request. Follow up on the open planner request first.")
+            else:
+                note = f"{facts['goods']} load {shipment_id}. ETA on file {eta_on_file:%d %b, %H:%M %Z}."
+                if preference:
+                    note += f" Driver requested {preference.label}."
+                actions.append(action(
+                    "request_capacity", f"Ask the planner for {label}", why,
+                    {"method": "POST", "path": f"/operations/cases/{case_id}/capacity-requests", "body": {
+                        "dock_id": dock["dock_id"], "starts_at": begin.isoformat(), "ends_at": end.isoformat(),
+                        "note": note}}))
+        alternate = None
+        if preference and not suggestion:
+            if not automatic_rejected:
+                notes.extend(requested_window_notes(db, truck.snapshot, board["docks"], preference))
+            alternate = alternate_reply(db, truck, case_id, preference, tz, pending, counter_offer,
+                                        allow_new_capacity=not automatic_rejected)
+            if alternate:
+                actions.append(alternate)
+        if not suggestion and not alternate and not pending:
             kind = "COLD_STORAGE" if truck.perishable or ship["refrigerated"] else "WAITING_FOR_WAREHOUSE"
             actions.append(action(
                 "handoff", "Record a hand-off: no safe slot can be found",
@@ -230,14 +342,11 @@ def build(db, case: dict, principal, now: datetime) -> dict:
                     "next_update_at": (now + timedelta(hours=2)).isoformat()}}, editable="note"))
     people = [m for m in messages if m["author_type"] != "system"]
     if people and people[-1]["author_type"] == "driver" and not any(a["kind"] == "message_driver" for a in actions):
-        detail = options[0].moves[-1]["to_window"] if options else ""
-        actions.append(action("message_driver", "Reply to the driver",
-                              "The driver wrote last and hasn't had an answer yet.",
-                              {"method": "POST", "path": f"/cases/{case_id}/messages", "body": {
-                                  "message": reply_draft("options" if options else "working", detail)}},
-                              editable="message"))
+        detail = options[0].moves[-1]["to_window"] if options else approved_slot["window"] if approved_slot else ""
+        actions.append(driver_reply(case_id, "Reply to the driver", "The driver wrote last and hasn't had an answer yet.",
+                                    reply_draft("options" if detail else "working", detail)))
     return {"facts": facts, "actions": actions, "notes": notes, "contacts": board["contacts"],
-            "truck": truck, "board": board, "eta_stale": stale_eta}
+            "truck": truck, "board": board}
 
 
 def rules_brief(built: dict) -> str:
@@ -246,7 +355,12 @@ def rules_brief(built: dict) -> str:
     parts = [f"{f['shipment']} ({f['goods']}, {f['priority'].title()} priority"
              + (", refrigerated" if f["refrigerated"] else "") + f") — the driver wrote: “{said[:120]}”."]
     if f["current_booking"]:
-        parts.append(f"Current booking {f['current_booking']}; ETA on file {f['eta_on_file'][:16].replace('T', ' ')}.")
+        parts.append(f"Current booking {f['current_booking']}.")
+    if f["eta_on_file"]:
+        local = aware(f["eta_on_file"]).astimezone(ZoneInfo(built["truck"].tz))
+        parts.append(f"ETA on file {local:%d %b, %H:%M %Z}.")
+    if f["requested_slot"]:
+        parts.append(f"Driver requested {f['requested_slot']}.")
     if built["actions"]:
         parts.append(f"Suggested next step: {built['actions'][0]['title']}.")
     return " ".join(parts + built["notes"][:1])[:MAX_BRIEF]
@@ -265,7 +379,9 @@ Reply with ONE JSON object and nothing else:
  "reply": "<=40 words, a friendly message to the driver, only for the action whose kind is message_driver, or null",
  "eta": null or {"iso": "<ISO-8601 time with timezone offset>", "basis": "<short>"}}
 Rules: never invent a slot, dock, time or shipment; use only times that appear in the input; "eta" only
-when the driver's words clearly imply an arrival time that the candidates don't already contain."""
+when FACTS.arrival_statement gives a new arrival time that the candidates don't already contain.
+FACTS.requested_slot is a preferred appointment time. It cannot be used as an ETA.
+An alternative window is tentative until the driver accepts it and capacity is confirmed."""
 
 
 def strip_json(text: str) -> dict:
@@ -276,7 +392,17 @@ def strip_json(text: str) -> dict:
 
 
 def clock_tokens(text: str) -> set[str]:
-    return {f"{int(h):02d}:{m}" for h, m in CLOCK.findall(text)}
+    return {clock.strftime("%H:%M") for match in CLOCK.finditer(text)
+            if (clock := clock_time(match)) is not None}
+
+
+def stated_clock(eta: datetime, statement: str) -> bool:
+    clocks = clock_tokens(statement)
+    if re.search(r"\bmidnight\b", statement, re.IGNORECASE):
+        clocks.add("00:00")
+    if re.search(r"\b(?:noon|midday)\b", statement, re.IGNORECASE):
+        clocks.add("12:00")
+    return eta.strftime("%H:%M") in clocks
 
 
 def ask_model(built: dict) -> dict:
@@ -302,40 +428,42 @@ def apply_model(built: dict, said: dict, payload: str) -> None:
             seen.add(i)
             order.append(i)
     built["actions"] = [by_id[i] for i in order]
-    for i, text in (said.get("reasons") or {}).items():
-        if i in by_id and isinstance(text, str) and text.strip():
-            by_id[i]["ai_reason"] = text.strip()[:MAX_REASON]
-    reply = said.get("reply")
-    drafts = [a for a in built["actions"] if a["kind"] == "message_driver"]
-    if isinstance(reply, str) and drafts and reply.strip():
-        # Any clock time the model mentions must already appear in the input it was given.
-        if clock_tokens(reply) <= clock_tokens(payload):
+    # Display the evaluated dock status and confirmation wording when the driver asks for a window.
+    facts = built["facts"]
+    if not facts["requested_slot"]:
+        for i, text in (said.get("reasons") or {}).items():
+            if i in by_id and isinstance(text, str) and text.strip():
+                by_id[i]["ai_reason"] = text.strip()[:MAX_REASON]
+        reply = said.get("reply")
+        drafts = [a for a in built["actions"] if a["kind"] == "message_driver"]
+        if isinstance(reply, str) and drafts and reply.strip() and clock_tokens(reply) <= clock_tokens(payload):
             drafts[0]["call"]["body"]["message"] = reply.strip()[:400]
             drafts[0]["ai_proposed"] = True
     proposal = said.get("eta")
-    if isinstance(proposal, dict) and isinstance(proposal.get("iso"), str):
+    statement = facts["arrival_statement"]
+    if statement and isinstance(proposal, dict) and isinstance(proposal.get("iso"), str):
         try:
             eta = aware(proposal["iso"])
-            base = aware(built["facts"]["eta_on_file"])
+            base = aware(facts["eta_on_file"])
         except (ValueError, TypeError):
             return
         low, high = ETA_WINDOW
         has_eta_step = any(a["kind"] == "update_eta" for a in built["actions"])
-        arrived = bool(built["truck"].snapshot.shipment.get("gate_in_ts"))
-        eta_already_saved = eta == base and built["facts"]["eta_confidence"] in {"HIGH", "MEDIUM"}
-        if (low <= eta - base <= high and not has_eta_step and not built.get("eta_stale")
-                and not arrived and not eta_already_saved):
-            tz = ZoneInfo(built["board"]["shipment"]["timezone"])
+        eta_already_saved = eta == base and facts["eta_confidence"] in {"HIGH", "MEDIUM"}
+        local_eta = eta.astimezone(ZoneInfo(built["truck"].tz))
+        if (low <= eta - base <= high and not has_eta_step and not eta_already_saved
+                and stated_clock(local_eta, statement)):
             basis = str(proposal.get("basis", "the driver's messages"))[:160]
-            ship_id = built["facts"]["shipment"]
-            built["actions"].insert(0, action(
-                "update_eta", f"Save the new ETA: {eta.astimezone(tz):%d %b, %H:%M} {eta.astimezone(tz):%Z}",
+            ship_id = facts["shipment"]
+            update = action(
+                "update_eta", f"Save the new ETA: {local_eta:%d %b, %H:%M %Z}",
                 f"AI read this from the driver's messages: {basis}. Confidence is capped at medium.",
                 {"method": "PUT", "path": f"/operations/shipments/{ship_id}/eta", "body": {
                     "eta": eta.isoformat(), "source": "driver", "confidence": "MEDIUM",
                     "reason_code": "OTHER", "note": f"AI-read from driver messages: {basis}"[:300]}},
-                ai_proposed=True))
-            built["notes"].append("Save the ETA first, then ask the copilot again: slot options depend on it.")
+                ai_proposed=True)
+            built["actions"] = [update]
+            built["notes"] = ["Save the ETA first, then ask the copilot again: slot options depend on it."]
 
 
 @router.post("/operations/cases/{case_id}/copilot")
@@ -351,7 +479,7 @@ def copilot(case_id: str, principal: PrincipalDep):
         try:
             said, payload = ask_model(built)
             apply_model(built, said, payload)
-            if isinstance(said.get("brief"), str) and said["brief"].strip():
+            if not built["facts"]["requested_slot"] and isinstance(said.get("brief"), str) and said["brief"].strip():
                 brief = said["brief"].strip()[:MAX_BRIEF]
             mode = "ai"
         except Exception as exc:  # the model is optional: fall back to the rules, never fail the page

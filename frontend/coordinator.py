@@ -232,20 +232,26 @@ def run_copilot_action(case_id, action):
     handle(result, COPILOT_DONE[action["kind"]], case_id, state.get(f"case-tab-{case_id}", "Conversation"))
 
 
-def show_copilot(case_id, claimed):
+def show_copilot(case_id, claimed, last_driver_at):
     key = f"copilot-{case_id}"
     result = state.get(key)
+    refresh_needed = (result and last_driver_at
+                      and datetime.fromisoformat(last_driver_at) > datetime.fromisoformat(result["generated_at"]))
     with st.container(border=True):
         top, ask = st.columns([4, 1], vertical_alignment="center")
         top.markdown("**Copilot**")
         if ask.button("Refresh" if result else "Ask copilot", key=f"ask-{case_id}", type="primary" if not result else "secondary"):
             state[key] = result = request("POST", f"/operations/cases/{case_id}/copilot")
+            refresh_needed = False
         if not result:
             st.caption("Reads this case and suggests the next steps. Nothing happens until you click a step.")
             return
+        if refresh_needed:
+            st.caption("The driver sent a new message. Refresh the copilot for updated steps.")
+            return
         html(chip("AI" if result["mode"] == "ai" else "Rules", "teal" if result["mode"] == "ai" else "grey")
              + f' <span class="sh-muted">{escape(result["brief"])}</span>')
-        if result["mode"] == "ai":
+        if result["mode"] == "ai" and not result.get("facts", {}).get("requested_slot"):
             st.caption("The AI wrote the summary and ordered the steps. The steps and their times come from the rules.")
         for line in [result.get("note"), *result["notes"]]:
             if line:
@@ -368,8 +374,8 @@ def show_request_slot(case_id, board, claimed):
         starts = start.time_input("Start (IST)", value=first.time(), step=900)
         ends = end.time_input("End (IST)", value=(first + length).time(), step=900)
         needs = shipment["required_dock_type"].title() + (" reefer" if shipment["refrigerated"] else "")
-        note = st.text_input("Why it's needed", value=f'{needs} load {shipment["shipment_id"]}, '
-                                                      f'arriving {when(shipment["eta"])}')
+        note = st.text_input("Why it's needed", value=f'{needs} load {shipment["shipment_id"]}. '
+                                                      f'ETA on file {when(shipment["eta"])}.')
         if st.form_submit_button("Send to planner", type="primary", disabled=not claimed):
             if not note.strip():
                 st.warning("Say why the slot is needed.")
@@ -473,7 +479,7 @@ def show_case(case_id, item=None):
     already_updated = any(entry["action"] == "ETA_UPDATED" and entry["created_at"] > last_at
                           for entry in case["timeline"])
     if is_open:
-        show_copilot(case_id, claimed)
+        show_copilot(case_id, claimed, last_at)
 
     # A keyed control (not st.tabs) so the chosen view survives reruns after an action.
     tab_key = f"case-tab-{case_id}"

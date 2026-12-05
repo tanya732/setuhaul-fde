@@ -15,6 +15,7 @@ from .cases import open_case_for, report_driver_problem
 from .config import settings
 from .db import append_history, audit_tool, connect, load_history
 from .driver_recovery import ARRIVAL_QUESTION, search_driver_slots
+from .driver_times import CLOCK_PATTERN, clock_time
 from .scheduling import readable
 from .observability import event, span
 
@@ -42,6 +43,8 @@ How to work:
   arrival time, call find_feasible_slots again. Also use this tool for availability
   follow-ups. If there are no options and capacity_request is present, explain its
   returned status and window. Only list windows as available from options.
+- A requested appointment time is separate from the driver's arrival time. If
+  matches_preference is false, the capacity request is for a different window.
 - When asked about tomorrow, call find_feasible_slots. Use the returned searched_date
   and options. If the schedule is unverified, explain that the warehouse still needs
   to confirm capacity for that day.
@@ -199,13 +202,17 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
                 "They are options, not bookings. Hold one in the appointment panel to reserve it.")
     if result.get("code") == "NO_FEASIBLE_SLOT":
         searched_date = result.get("searched_date")
+        requested_slot = result.get("requested_slot")
+        lead = f"I couldn't find a receiving window for {requested_slot}." if requested_slot else None
         capacity = result.get("capacity_request")
         if capacity:
             requested = f"{capacity['window']} · Dock {capacity['dock_code']}"
-            lead = "There’s no available window for your shipment right now."
             if searched_date:
                 day = datetime.fromisoformat(searched_date).strftime("%d %b")
                 lead = f"There’s no available window for your shipment on {day}."
+            lead = lead or "There’s no available window for your shipment right now."
+            if capacity.get("matches_preference") is False:
+                lead += " The warehouse request is for a different time."
             updates = {
                 "PENDING": f"The warehouse is reviewing {requested}. That window is awaiting approval.",
                 "APPROVED": f"The warehouse approved capacity for {requested}. "
@@ -215,6 +222,8 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
             }
             if capacity["status"] in updates:
                 return f"{lead} {updates[capacity['status']]}"
+        if requested_slot:
+            return lead
         if searched_date:
             day = datetime.fromisoformat(searched_date).strftime("%d %b")
             answer = (f"The warehouse hasn’t published receiving windows for {day} yet."
@@ -229,7 +238,7 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
     return result.get("message", "I couldn't check windows for that shipment.")
 
 
-AFTER = re.compile(r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+AFTER = re.compile(r"\bafter\s+" + CLOCK_PATTERN, re.IGNORECASE)
 WINDOW_LABEL = re.compile(
     r"\b(?P<day>\d{1,2} [a-z]{3}),\s*(?P<start>\d{2}:\d{2})\s*[-–—]\s*"
     r"(?P<end>\d{2}:\d{2})(?:\s+IST)?\s*[·,]?\s*Dock\s+(?P<dock>[a-z0-9]+)\b", re.IGNORECASE,
@@ -256,17 +265,13 @@ def earliest_from(message: str, eta: str | None) -> datetime | None:
     match = AFTER.search(message)
     if not match or not eta:
         return None
-    hour, minute, half = int(match.group(1)), int(match.group(2) or 0), (match.group(3) or "").lower()
-    if hour > 23 or minute > 59:
+    clock = clock_time(match, allow_hour_only=True)
+    if clock is None:
         return None
     arrival = datetime.fromisoformat(eta).astimezone(IST)
-    if half == "pm" and hour < 12:
-        hour += 12
-    elif half == "am" and hour == 12:
-        hour = 0
-    wanted = arrival.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if not half and hour < 12 and wanted < arrival:
-        wanted = wanted.replace(hour=hour + 12)
+    wanted = datetime.combine(arrival.date(), clock, IST)
+    if not match["minute"] and not match["meridiem"] and clock.hour < 12 and wanted < arrival:
+        wanted = wanted.replace(hour=clock.hour + 12)
     return wanted
 
 

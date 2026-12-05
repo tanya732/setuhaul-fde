@@ -17,6 +17,7 @@ from .auth import Principal, PrincipalDep, require_coordinator
 from .cases import add_message, audit, get_case
 from .clock import operating_now
 from .db import connect, row_dict, write_transaction
+from .driver_times import SlotPreference
 from .scheduling import SchedulingSnapshot, aware, evaluate_slot, readable
 from .scheduling_store import load_snapshot
 
@@ -77,33 +78,50 @@ def _capacity_reasons(snapshot, dock, starts: datetime, ends: datetime) -> list[
             if code not in NOT_APPLICABLE_TO_NEW_SLOT]
 
 
-def first_capacity_window(db, snapshot: SchedulingSnapshot):
-    """Find the first whole-hour window the planner could open in the next 48 hours."""
+def capacity_window_reasons(db, snapshot: SchedulingSnapshot, dock, start: datetime, end: datetime) -> list[str]:
+    reasons = _capacity_reasons(snapshot, dock, start, end)
+    if reasons:
+        return reasons
+    try:
+        _check_window(db, snapshot.facility["facility_id"], dock["dock_id"], start, end)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return ["WINDOW_OVERLAPS_SLOT"]
+    return []
+
+
+def first_capacity_window(db, snapshot: SchedulingSnapshot, *, preference: SlotPreference | None = None,
+                          not_before: datetime | None = None):
+    """Check a requested start or search up to 48 hours for capacity the planner could open."""
     if snapshot.arrival is None or snapshot.eta_confidence in {"LOW", "UNKNOWN"}:
         return None
     arrival = snapshot.arrival.astimezone(ZoneInfo(snapshot.facility["timezone"]))
-    start = arrival.replace(minute=0, second=0, microsecond=0)
-    if start < arrival:
-        start += timedelta(hours=1)
-    duration = timedelta(hours=max(1, ceil(snapshot.shipment["expected_unload_min"] / 60)))
+    unload = snapshot.shipment["expected_unload_min"]
+    if preference and preference.exact:
+        starts = (preference.start,)
+        duration = timedelta(minutes=unload)
+    else:
+        earliest = max(t for t in (arrival, preference.start if preference else None, not_before) if t is not None)
+        # The planner's time controls offer 15-minute starts. Keep the default whole-hour search.
+        step = 15 if preference or not_before else 60
+        first = earliest.replace(minute=earliest.minute // step * step, second=0, microsecond=0)
+        if first < earliest:
+            first += timedelta(minutes=step)
+        starts = (first + timedelta(minutes=offset) for offset in range(0, 48 * 60, step))
+        duration = timedelta(minutes=unload if step == 15 else max(60, 60 * ceil(unload / 60)))
     if duration > MAX_SLOT:
         return None
     facility_id = snapshot.facility["facility_id"]
     docks = db.execute("SELECT * FROM docks WHERE facility_id=? ORDER BY dock_code, dock_id",
                        (facility_id,)).fetchall()
-    for offset in range(48):
-        begin = start + timedelta(hours=offset)
+    for begin in starts:
+        if preference and not preference.allows(begin):
+            continue
         end = begin + duration
         for dock in docks:
-            if _capacity_reasons(snapshot, dock, begin, end):
-                continue
-            try:
-                _check_window(db, facility_id, dock["dock_id"], begin, end)
-            except HTTPException as exc:
-                if exc.status_code != 409:
-                    raise
-                continue
-            return dock, begin, end
+            if not capacity_window_reasons(db, snapshot, dock, begin, end):
+                return dock, begin, end
     return None
 
 
@@ -125,7 +143,8 @@ def _timezone(db, facility_id: str) -> str:
     return db.execute("SELECT timezone FROM facilities WHERE facility_id=?", (facility_id,)).fetchone()["timezone"]
 
 
-def latest_driver_capacity_request(db, case_id: str, tz: str) -> dict | None:
+def latest_driver_capacity_request(db, case_id: str, tz: str,
+                                   preference: SlotPreference | None = None) -> dict | None:
     row = row_dict(db.execute(
         "SELECT r.*,d.dock_code FROM capacity_requests r JOIN docks d USING(dock_id) "
         "WHERE r.case_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1", (case_id,),
@@ -133,8 +152,12 @@ def latest_driver_capacity_request(db, case_id: str, tz: str) -> dict | None:
     if row is None:
         return None
     request = _public(row, tz)
-    return {"request_id": request["request_id"], "status": request["status"],
-            "window": request.get("approved_window") or request["window"], "dock_code": request["dock_code"]}
+    start = request.get("suggested_start") if request.get("approved_other_time") else request["starts_at"]
+    result = {"request_id": request["request_id"], "status": request["status"],
+              "window": request.get("approved_window") or request["window"], "dock_code": request["dock_code"]}
+    if preference and not preference.allows(aware(start)):
+        result["matches_preference"] = False
+    return result
 
 
 # ---------------------------------------------------------------- coordinator side

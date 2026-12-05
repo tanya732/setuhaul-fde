@@ -186,6 +186,24 @@ def test_driver_chat_reuses_existing_slots_after_saving_arrival(scheduling_db):
         assert db.execute("SELECT COUNT(*) FROM capacity_requests").fetchone()[0] == 0
 
 
+def test_driver_chat_requests_only_the_window_the_driver_chooses(scheduling_db):
+    driver = api("driver", "driver-drv015", driver_id="DRV015")
+    planner = api("warehouse_planner", "planner-fac-jai-01", facility_id="FAC-JAI-01")
+    say(driver, "Can I get a slot at 8:30 pm today?", "SHP1015")
+    arrival = say(driver, "Earliest arrival 6:30 pm", "SHP1015")["steps"][-1]["result"]
+    assert arrival["eta_saved"]["eta"] == "2026-08-04T18:30:00+05:30"
+    assert arrival["requested_slot"] == "04 Aug, 20:30 IST"
+    assert "capacity_request" not in arrival
+    assert planner.get("/warehouse/capacity-requests").json() == []
+
+    turn = say(driver, "6:30 am tomorrow works for me", "SHP1015")["steps"][-1]["result"]
+    assert "eta_saved" not in turn
+    assert turn["capacity_request"]["window"] == "05 Aug, 06:30–07:30 IST"
+    request, = planner.get("/warehouse/capacity-requests").json()
+    assert request["requested_by"] == "setuhaul"
+    assert "ETA on file 04 Aug, 18:30 IST" in request["note"]
+
+
 def test_claimed_case_saves_driver_eta_and_checks_tomorrows_schedule(scheduling_db):
     driver = api("driver", "driver-drv013", driver_id="DRV013")
     ops = coordinator()

@@ -3,10 +3,13 @@ import json
 import uuid
 from datetime import datetime
 
+import pytest
+
 from backend import agent
 from backend.config import settings
 from backend.copilot import cause_of, parse_eta
 from backend.db import connect
+from backend.driver_times import slot_preference
 from test_coordinator_tools import JAIPUR, ops, planner
 from test_operations_cases import api
 from test_coordinator_tools import open_drv015_case
@@ -102,6 +105,12 @@ def test_driver_wording_is_read_carefully():
     assert read("a day late, sorry")[0].isoformat() == "2026-08-05T18:30:00+05:30"
     assert read("I missed my 09:00 slot") is None  # a slot time is not an arrival time
     assert read("Any slot after 7?") is None
+    assert read("Can I get the 8:30 pm slot?") is None
+    assert read("Earliest arrival 8:30 PM")[0].isoformat() == "2026-08-04T20:30:00+05:30"
+    assert read("ETA is 20:30")[0].isoformat() == "2026-08-04T20:30:00+05:30"
+    both = "ETA is 6:30 pm and I need the 8:30 pm slot"
+    assert read(both)[0] == on_file
+    assert slot_preference(both, on_file, on_file).start.isoformat() == "2026-08-04T20:30:00+05:30"
     assert cause_of("tree fell, road blocked") == "ROUTE_ISSUE" and cause_of("tyre burst") == "BREAKDOWN"
 
 
@@ -128,6 +137,102 @@ def drv015_with_planner_answer():
     run(coordinator, ask(coordinator, case_id)["actions"][0])
     run(coordinator, ask(coordinator, case_id)["actions"][0])
     return driver, coordinator, case_id
+
+
+def ask_for_window(driver, message):
+    response = driver.post("/chat", json={
+        "message": message, "request_id": uuid.uuid4().hex, "shipment_id": "SHP1015",
+    })
+    assert response.status_code == 200 and response.json()["case_id"], response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("reported_time", ["8:30 pm", "20:30"])
+def test_copilot_checks_requested_slot_against_dock_and_offers_an_alternative(scheduling_db, reported_time):
+    driver = api("driver", "driver-drv015", driver_id="DRV015")
+    case_id = ask_for_window(driver, f"Can I get a slot at {reported_time} today?")["case_id"]
+    coordinator = ops()
+    coordinator.post(f"/operations/cases/{case_id}/claim")
+
+    result = ask(coordinator, case_id)
+    assert result["facts"]["eta_on_file"] == "2026-08-04T18:30:00+05:30"
+    assert result["facts"]["requested_slot"] == "04 Aug, 20:30 IST"
+    assert kinds(result) == ["message_driver"]
+    assert any("22:00" in note and "60 minutes" in note for note in result["notes"])
+    assert any("Dock D5" in note and "maintenance" in note for note in result["notes"])
+    draft = result["actions"][0]["call"]["body"]["message"]
+    assert "05 Aug, 06:00–07:00 IST" in draft and "Would that work for you?" in draft
+    assert planner().get("/warehouse/capacity-requests").json() == []
+
+    assert run(coordinator, result["actions"][0]).status_code == 200
+    ask_for_window(driver, "05 Aug, 06:00 IST works for me")
+    next_result = ask(coordinator, case_id)
+    step = next_result["actions"][0]
+    assert step["kind"] == "request_capacity"
+    body = step["call"]["body"]
+    assert body["starts_at"] == "2026-08-05T06:00:00+05:30"
+    assert body["ends_at"] == "2026-08-05T07:00:00+05:30"
+    assert "ETA on file 04 Aug, 18:30 IST" in body["note"]
+    assert "Driver requested 05 Aug, 06:00 IST" in body["note"]
+    pending = run(coordinator, step)
+    assert pending.status_code == 200, pending.text
+    request_id = pending.json()["request"]["request_id"]
+    approved = planner().post(f"/warehouse/capacity-requests/{request_id}/decision", json={
+        "decision": "approve", "reason": "Reefer dock staffed",
+    })
+    assert approved.status_code == 200, approved.text
+    booking_step = ask(coordinator, case_id)["actions"][0]
+    assert booking_step["kind"] == "book_slot"
+    assert booking_step["call"]["body"]["slot_id"] == approved.json()["slot_id"]
+
+
+def test_copilot_applies_the_receiving_cutoff_to_the_full_unload(scheduling_db):
+    driver = api("driver", "driver-drv015", driver_id="DRV015")
+    turn = ask_for_window(driver, "I need the 9:30 pm slot tomorrow")
+    result = ask(ops(), turn["case_id"])
+    assert result["facts"]["requested_slot"] == "05 Aug, 21:30 IST"
+    assert "request_capacity" not in kinds(result)
+    assert any("last start is 21:00 IST" in note and "finish at 22:30 IST" in note for note in result["notes"])
+    assert any("outside receiving hours" in note for note in result["notes"])
+
+
+def test_model_cannot_convert_preferred_slot_to_eta_or_promise_a_pending_window(scheduling_db, monkeypatch):
+    driver = api("driver", "driver-drv015", driver_id="DRV015")
+    reported = ask_for_window(driver, "Road blocked on the way to the dock.")
+    case_id = reported["case_id"]
+    coordinator = ops()
+    coordinator.post(f"/operations/cases/{case_id}/claim")
+    pending = coordinator.post(f"/operations/cases/{case_id}/capacity-requests", json={
+        "dock_id": "DOCK-JAI-D5", "starts_at": "2026-08-05T06:00:00+05:30",
+        "ends_at": "2026-08-05T07:00:00+05:30", "note": "Morning reefer crew",
+        "request_id": "pending-for-morning",
+    })
+    assert pending.status_code == 200, pending.text
+    turn = ask_for_window(driver, "8:30 pm today")
+    assert turn["steps"][-1]["result"]["capacity_request"]["matches_preference"] is False
+    before = eta_rows("SHP1015")
+    fake = FakeModel({"brief": "The driver will arrive at 20:30 and the morning booking is confirmed.",
+                      "ranked": [], "reasons": {}, "reply": "You are booked for 06:00.",
+                      "eta": {"iso": "2026-08-04T20:30:00+05:30", "basis": "Driver's request"}})
+    use_model(monkeypatch, fake)
+    result = ask(coordinator, case_id)
+    assert result["mode"] == "ai" and kinds(result) == ["message_driver"]
+    assert result["facts"]["arrival_statement"] is None
+    assert "booking is confirmed" not in result["brief"]
+    assert result["actions"][0]["title"].startswith("Ask the driver if")
+    draft = result["actions"][0]["call"]["body"]["message"]
+    assert "reviewing 05 Aug, 06:00–07:00 IST" in draft and "Would that work for you?" in draft
+    assert eta_rows("SHP1015") == before
+    assert len(planner().get("/warehouse/capacity-requests").json()) == 1
+
+    request_id = pending.json()["request"]["request_id"]
+    approved = planner().post(f"/warehouse/capacity-requests/{request_id}/decision", json={
+        "decision": "approve", "reason": "Morning reefer crew available",
+    })
+    assert approved.status_code == 200, approved.text
+    after = ask(coordinator, case_id)
+    assert kinds(after) == ["message_driver"]
+    assert "next available option is 05 Aug, 06:00–07:00 IST" in after["actions"][0]["call"]["body"]["message"]
 
 
 def test_the_model_can_rank_and_explain_but_not_invent(scheduling_db, monkeypatch):
@@ -163,7 +268,7 @@ def test_the_model_can_rank_and_explain_but_not_invent(scheduling_db, monkeypatc
 
 def test_an_eta_the_model_reads_is_capped_validated_and_marked(scheduling_db, monkeypatch):
     driver = api("driver", "driver-drv007", driver_id="DRV007")
-    case_id = driver.post("/chat", json={"message": "Engine seized, the mechanic says it will run by midnight",
+    case_id = driver.post("/chat", json={"message": "Engine seized. I should reach the depot by midnight.",
                                          "request_id": "drv007-engine-01", "shipment_id": "SHP1007"}).json()["case_id"]
     coordinator = ops()
     coordinator.post(f"/operations/cases/{case_id}/claim")
@@ -185,7 +290,7 @@ def test_an_eta_the_model_reads_is_capped_validated_and_marked(scheduling_db, mo
     cases = []
     for driver_id, shipment_id in (("DRV012", "SHP1012"), ("DRV006", "SHP1006"), ("DRV010", "SHP1010")):
         case = api("driver", f"driver-{driver_id.lower()}", driver_id=driver_id).post("/chat", json={
-            "message": "Stuck behind an accident, no idea how long", "request_id": uuid.uuid4().hex,
+            "message": "Stuck behind an accident. I should reach the depot by midnight.", "request_id": uuid.uuid4().hex,
             "shipment_id": shipment_id}).json()["case_id"]
         coordinator.post(f"/operations/cases/{case}/claim")
         cases.append(case)

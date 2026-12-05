@@ -10,6 +10,7 @@ from .auth import Principal, authorize_shipment
 from .clock import operating_now
 from .config import settings
 from .db import connect, now_iso, row_dict, write_transaction
+from .driver_times import SlotPreference
 
 
 from .scheduling import SchedulingSnapshot, aware, evaluate_slot, rank_slots
@@ -51,7 +52,7 @@ def active_shipments(principal: Principal) -> dict:
 
 
 def slot_search_result(snapshot: SchedulingSnapshot, earliest_ts: str | None = None, limit: int = 5,
-                       local_date: date | None = None) -> dict:
+                       local_date: date | None = None, *, preference: SlotPreference | None = None) -> dict:
     try:
         preferred = aware(earliest_ts) if earliest_ts else None
     except ValueError as exc:
@@ -64,15 +65,21 @@ def slot_search_result(snapshot: SchedulingSnapshot, earliest_ts: str | None = N
             preferred = None
     if preferred and snapshot.arrival:
         snapshot = replace(snapshot, arrival=max(preferred, snapshot.arrival))
+    if preference:
+        snapshot = replace(snapshot, slots=tuple(
+            slot for slot in snapshot.slots if preference.allows(aware(slot["slot_start_ts"]))))
     options = [{key: value for key, value in slot.items() if key != "hold_id"}
                for slot in rank_slots(snapshot)[:limit]]
     reasons = sorted({reason for slot in snapshot.slots
                       for reason in evaluate_slot(snapshot, slot).reason_codes}) if not options else []
+    fallback = ["NO_MATCHING_WINDOW"] if preference and preference.exact else ["SCHEDULE_UNVERIFIED"]
     result = {"code": "OK" if options else "NO_FEASIBLE_SLOT",
               "shipment_id": snapshot.shipment["shipment_id"], "evaluated_at": snapshot.now.isoformat(),
-              "options": options, "reason_codes": reasons or (["SCHEDULE_UNVERIFIED"] if not options else [])}
+              "options": options, "reason_codes": reasons or (fallback if not options else [])}
     if local_date:
         result["searched_date"] = local_date.isoformat()
+    if preference and preference.exact:
+        result["requested_slot"] = preference.label
     return result
 
 

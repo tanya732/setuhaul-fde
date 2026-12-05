@@ -17,6 +17,8 @@ REASON_TEXT = {
     "HEAVY_DOCK_REQUIRED": "the load needs a heavy dock",
     "SLOT_OCCUPIED": "it's already booked",
     "SLOT_HELD": "another driver is holding it",
+    "NO_MATCHING_WINDOW": "no published window starts at the requested time",
+    "WINDOW_OVERLAPS_SLOT": "it overlaps an existing receiving window",
     "DOCK_UNAVAILABLE": "the slot or dock is blocked",
     "DOCK_CLOSED": "the dock is closed or under maintenance",
     "GATE_CLOSED": "the gate is closed",
@@ -73,6 +75,12 @@ class SlotDecision:
         return not self.reason_codes
 
 
+def rules_on(snapshot: SchedulingSnapshot, local_day: str) -> dict[str, str]:
+    return {rule["rule_type"]: rule["rule_value"] for rule in snapshot.rules
+            if (not rule["effective_from"] or rule["effective_from"][:10] <= local_day)
+            and (not rule["effective_to"] or rule["effective_to"][:10] >= local_day)}
+
+
 def evaluate_slot(snapshot: SchedulingSnapshot, slot: dict, *,
                   allow_occupied_by: str | None = None,
                   allow_hold_id: str | None = None) -> SlotDecision:
@@ -81,9 +89,7 @@ def evaluate_slot(snapshot: SchedulingSnapshot, slot: dict, *,
     finish = start + timedelta(minutes=shipment["expected_unload_min"])
     local = start.astimezone(ZoneInfo(facility["timezone"]))
     local_day = local.date().isoformat()
-    rules = {r["rule_type"]: r["rule_value"] for r in snapshot.rules
-             if (not r["effective_from"] or r["effective_from"][:10] <= local_day)
-             and (not r["effective_to"] or r["effective_to"][:10] >= local_day)}
+    rules = rules_on(snapshot, local_day)
     dock_type = shipment["required_dock_type"]
     handling = set(policy.get("handling", ()))
     chilled = shipment["temperature_control_required"] or "temperature_controlled" in handling
