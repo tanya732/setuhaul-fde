@@ -8,11 +8,25 @@ from .cases import add_message, open_case_for
 from .coordinator_tools import EtaUpdate, save_eta
 from .clock import operating_now
 from .db import write_transaction
-from .driver_times import declared_arrival, latest_slot_preference
+from .driver_times import ARRIVAL_CLOCK, CLAUSES, declared_arrival, latest_slot_preference
+from .language import normalise
 from .scheduling import SCHEDULABLE_STATUSES, aware, rank_slots
 from .scheduling_store import REPLACEABLE_STATUSES, current_appointment, load_snapshot
 from .tools import slot_search_result
 from .warehouse import CapacityRequest, first_capacity_window, latest_driver_capacity_request, queue_capacity_request
+
+
+def unclear_am_pm(message: str) -> bool:
+    """A conversational arrival with a 1-11 o'clock reading and no am/pm, such as "I will reach 10:15".
+
+    The structured reply to our own question ("Earliest arrival 7:15 pm" / "19:15") is trusted as written."""
+    for clause in CLAUSES.split(normalise(message)):
+        match = ARRIVAL_CLOCK.search(clause)
+        if match and not match["meridiem"] and not clause.strip().lower().startswith("earliest"):
+            digits = match["hour"]
+            if 1 <= int(digits) <= 11 and not digits.startswith("0") and ":" not in (match["date"] or ""):
+                return True
+    return False
 
 
 ARRIVAL_QUESTION = ("What’s the earliest you can realistically arrive? "
@@ -53,7 +67,9 @@ def search_driver_slots(shipment_id: str, principal: Principal, message: str,
         if booking and (booking["locked"] or booking["appointment_status"] not in REPLACEABLE_STATUSES):
             return result
 
-        eta = declared_arrival(message, arrival) if arrival and not shipment["gate_in_ts"] else None
+        eta = declared_arrival(normalise(message), arrival) if arrival and not shipment["gate_in_ts"] else None
+        if eta is not None and unclear_am_pm(message):
+            eta = None      # "I will reach 10:15" could be morning or evening: the coordinator's copilot asks the driver
         eta_on_case = snapshot.eta_confidence in {"HIGH", "MEDIUM"} and db.execute(
             "SELECT 1 FROM operations_audit WHERE action='ETA_UPDATED' AND reference=? "
             "AND created_at>=? LIMIT 1", (shipment_id, case["created_at"]),

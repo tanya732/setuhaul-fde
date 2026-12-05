@@ -365,3 +365,112 @@ def test_copilot_panel_runs_a_step_only_when_the_coordinator_clicks(scheduling_d
         next(b for b in ui.button if b.label == "Ask copilot").click().run()
         assert any("Ask the planner for 05 Aug, 06:00–07:00" in m.value for m in ui.markdown)
     assert eta_rows("SHP1015") == before + 1
+
+
+def test_am_and_pm_are_read_not_ignored():
+    from backend.copilot import annotate, read_eta
+
+    on_file = datetime.fromisoformat("2026-08-04T18:30:00+05:30")
+    got = lambda text, hint=None: read_eta(text, on_file, hint)  # noqa: E731
+    for text, expected in {
+        "I will reach by 7:30 pm": "2026-08-04T19:30", "reaching around 8:30 pm": "2026-08-04T20:30",
+        "arriving 7 pm": "2026-08-04T19:00", "reach at 7pm": "2026-08-04T19:00", "7.30 p.m.": "2026-08-04T19:30",
+        "7:30 in the morning": "2026-08-05T07:30", "7:30 in the evening": "2026-08-04T19:30",
+        "tomorrow 7:30 am": "2026-08-05T07:30", "reaching at 19:30": "2026-08-04T19:30",
+        "Earliest about 00:30": "2026-08-05T00:30", "12 am": "2026-08-05T00:00", "12:15 pm": "2026-08-05T12:15",
+    }.items():
+        assert got(text).eta.isoformat()[:16] == expected, text
+    # A reply to "am or pm?" settles a bare time.
+    assert got("I'll be there 7:30", "pm").eta.isoformat()[:16] == "2026-08-04T19:30"
+    assert got("I'll be there 7:30", "am").eta.isoformat()[:16] == "2026-08-05T07:30"
+    # A time that cannot be placed is a question, never a guess.
+    unclear = got("I'll arrive 10:15")
+    assert unclear.eta is None and [d.strftime("%d %H:%M") for d in unclear.ask] == ["05 10:15", "04 22:15"]
+    # A delay that contradicts the clock time is a question too (6 h late is 00:30, not 7:30 either way).
+    assert got("about 6 hours late, reach 7:30").ask
+    assert got("about 1 hour late, reach 7:30").eta.isoformat()[:16] == "2026-08-04T19:30"   # they agree
+    # Every time shown to a coordinator carries both forms.
+    assert annotate("Ask the planner for 05 Aug, 06:00–07:00 IST") == \
+        "Ask the planner for 05 Aug, 06:00–07:00 (6:00–7:00 am) IST"
+    assert annotate("04 Aug, 11:00–13:00") == "04 Aug, 11:00–13:00 (11:00 am–1:00 pm)"
+    assert annotate("00:30") == "00:30 (12:30 am)"
+
+
+def chat_as(driver_id, shipment_id, text):
+    return api("driver", f"driver-{driver_id.lower()}", driver_id=driver_id).post("/chat", json={
+        "message": text, "request_id": uuid.uuid4().hex, "shipment_id": shipment_id}).json()
+
+
+def test_copilot_asks_the_driver_about_am_or_pm_instead_of_guessing(scheduling_db):
+    driver, coordinator, case_id = open_drv015_case()           # ETA on file 18:30; the first message says "6 hours"
+    run(coordinator, ask(coordinator, case_id)["actions"][0])    # saves 05 Aug 00:30 and moves on
+    saved = eta_rows("SHP1015")
+    # Now the driver gives a bare time that fits neither the ETA nor the delay.
+    chat_as("DRV015", "SHP1015", "Sorry, new update: I will reach 10:15")
+
+    result = ask(coordinator, case_id)
+    assert kinds(result) == ["message_driver"] and "update_eta" not in kinds(result)
+    step = result["actions"][0]
+    assert step["title"] == "Confirm the time with the driver: am or pm?"
+    draft = step["call"]["body"]["message"]
+    assert "10:15 am (05 Aug, 10:15)" in draft and "10:15 pm (05 Aug, 22:15)" in draft and "reply am or pm" in draft
+    assert any("isn't clear" in note for note in result["notes"])
+    assert eta_rows("SHP1015") == saved                          # nothing was saved on a guess
+
+    # The coordinator sends the question; asking again doesn't repeat it.
+    assert run(coordinator, step).status_code == 200
+    waiting = ask(coordinator, case_id)
+    assert waiting["actions"] == [] and "Waiting for the driver to say am or pm." in waiting["notes"]
+    assert any("do you mean 10:15 am" in m["message"] for m in driver.get(
+        "/driver/conversation").json())                           # the driver received it
+
+    # The driver answers "pm" and the very next ask has a dated, dual-format ETA step.
+    chat_as("DRV015", "SHP1015", "pm")
+    resolved = ask(coordinator, case_id)
+    eta_step = resolved["actions"][0]
+    assert eta_step["kind"] == "update_eta"
+    assert eta_step["call"]["body"]["eta"] == "2026-08-05T22:15:00+05:30"
+    assert eta_step["title"] == "Save the new ETA: 05 Aug, 22:15 (10:15 pm) IST"
+
+
+def test_the_model_cannot_pick_am_or_pm_for_the_driver(scheduling_db, monkeypatch):
+    driver, coordinator, case_id = open_drv015_case()
+    run(coordinator, ask(coordinator, case_id)["actions"][0])
+    chat_as("DRV015", "SHP1015", "Sorry, new update: I will reach 10:15")
+    use_model(monkeypatch, FakeModel({"brief": "Driver gave a time.", "ranked": [], "reasons": {}, "reply": None,
+                                      "eta": {"iso": "2026-08-05T10:15:00+05:30", "basis": "morning, I think"}}))
+    result = ask(coordinator, case_id)
+    assert result["mode"] == "ai" and kinds(result) == ["message_driver"]    # the guess was thrown away
+    assert "am or pm" in result["actions"][0]["call"]["body"]["message"]
+
+
+def test_planner_requests_show_both_clock_styles(scheduling_db):
+    driver, coordinator, case_id = open_drv015_case()
+    run(coordinator, ask(coordinator, case_id)["actions"][0])
+    step = ask(coordinator, case_id)["actions"][0]
+    assert step["kind"] == "request_capacity"
+    assert "05 Aug, 06:00–07:00 (6:00–7:00 am)" in step["title"] and "dock D5" in step["title"]
+    assert step["call"]["body"]["starts_at"] == "2026-08-05T06:00:00+05:30"
+
+
+def test_a_click_is_not_swallowed_when_the_driver_wrote_in_the_meantime(scheduling_db):
+    """The auto-refresh watcher must not restart the page while a click is being handled."""
+    from unittest.mock import patch
+
+    import httpx
+    from streamlit.testing.v1 import AppTest
+
+    driver, coordinator, case_id = open_drv015_case()
+
+    def send(method, url, **kwargs):
+        kwargs.pop("timeout", None)
+        return coordinator.request(method, httpx.URL(url).raw_path.decode(), **kwargs)
+
+    with patch("httpx.request", send):
+        ui = AppTest.from_file("../frontend/coordinator.py")
+        ui.session_state["token"] = coordinator.headers["Authorization"].removeprefix("Bearer ")
+        ui.run()                                                    # the page is open and has seen the queue
+        chat_as("DRV015", "SHP1015", "Still stuck, now it looks like 9 hours")   # then the driver writes
+        next(b for b in ui.button if b.label == "Ask copilot").click().run()
+        assert not ui.exception and not ui.error
+        assert any("Save the new ETA" in m.value for m in ui.markdown), "the click was swallowed"

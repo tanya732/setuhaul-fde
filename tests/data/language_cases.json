@@ -1,0 +1,37 @@
+{
+  "eta_on_file": "2026-08-04T18:30:00+05:30",
+  "note": "problem = the message reports a delay or breakdown, so a case should open. eta = the arrival time the copilot should propose: an ISO time, \"ask\" when am/pm is unclear and the driver must be asked, or null when the message gives no time.",
+  "cases": [
+    {"language": "english", "text": "Tree fell, road blocked, about 6 hours late", "problem": true, "eta": "2026-08-05T00:30:00+05:30"},
+    {"language": "english", "text": "Reaching around 7:30 pm", "problem": false, "eta": "2026-08-04T19:30:00+05:30"},
+    {"language": "english", "text": "What windows are open this evening?", "problem": false, "eta": null},
+    {"language": "english", "text": "Any slot after 7:30?", "problem": false, "eta": null},
+
+    {"language": "hinglish", "text": "Main 2 ghante late hoon, gaadi kharab ho gayi", "problem": true, "eta": "2026-08-04T20:30:00+05:30"},
+    {"language": "hinglish", "text": "tyre phat gaya, dedh ghanta lagega", "problem": true, "eta": "2026-08-04T20:00:00+05:30"},
+    {"language": "hinglish", "text": "rasta band hai, police ne roka hai, 4 ghante lagenge", "problem": true, "eta": "2026-08-04T22:30:00+05:30"},
+    {"language": "hinglish", "text": "baarish ki wajah se der ho rahi hai", "problem": true, "eta": null},
+    {"language": "hinglish", "text": "shaam ko 7:30 baje pahunchunga, gaadi kharab ho gayi", "problem": true, "eta": "2026-08-04T19:30:00+05:30"},
+    {"language": "hinglish", "text": "gaadi kharab hai, kal subah 7 baje tak pahunchunga", "problem": true, "eta": "2026-08-05T07:00:00+05:30"},
+    {"language": "hinglish", "text": "mujhe 3:15 baje tak pahunch jaunga, truck kharab hai", "problem": true, "eta": "ask"},
+    {"language": "hinglish", "text": "saade saat baje shaam ko pahunchunga, jam hai", "problem": true, "eta": "2026-08-04T19:30:00+05:30"},
+    {"language": "hinglish", "text": "do ghante late, 8:30 baje pahunchunga", "problem": true, "eta": "2026-08-04T20:30:00+05:30"},
+    {"language": "hinglish", "text": "bhai der ho jayegi, abhi jam mein hoon", "problem": true, "eta": null},
+    {"language": "hinglish", "text": "mera 10 baje ka slot miss ho gaya, tyre phat gaya", "problem": true, "eta": null},
+    {"language": "hinglish", "text": "Kya aaj shaam ko slot milega?", "problem": false, "eta": null},
+    {"language": "hinglish", "text": "Slot batao, 7 baje ke baad chalega", "problem": false, "eta": null},
+    {"language": "hinglish", "text": "Truck breakdown ho gaya, 3 hours late", "problem": true, "eta": "2026-08-04T21:30:00+05:30"},
+
+    {"language": "devanagari", "text": "रास्ता बंद है, 6 घंटे देर होगी", "problem": true, "eta": "2026-08-05T00:30:00+05:30"},
+    {"language": "devanagari", "text": "गाड़ी खराब हो गई, 2 घंटे लगेंगे", "problem": true, "eta": "2026-08-04T20:30:00+05:30"},
+    {"language": "devanagari", "text": "टायर फट गया, डेढ़ घंटा लगेगा", "problem": true, "eta": "2026-08-04T20:00:00+05:30"},
+    {"language": "devanagari", "text": "बहुत जाम है, आधा घंटा देर होगी", "problem": true, "eta": "2026-08-04T19:00:00+05:30"},
+    {"language": "devanagari", "text": "शाम 7:30 बजे तक पहुँच जाऊँगा, इंजन खराब है", "problem": true, "eta": "2026-08-04T19:30:00+05:30"},
+    {"language": "devanagari", "text": "सुबह ७ बजे पहुँचूँगा, रास्ता बंद है", "problem": true, "eta": "2026-08-05T07:00:00+05:30"},
+    {"language": "devanagari", "text": "साढ़े सात बजे शाम को पहुँचूँगा, ट्रैफिक जाम है", "problem": true, "eta": "2026-08-04T19:30:00+05:30"},
+    {"language": "devanagari", "text": "मैं 3:15 बजे पहुँचूँगा, गाड़ी खराब है", "problem": true, "eta": "ask"},
+    {"language": "devanagari", "text": "रात 11 बजे तक पहुँच जाऊँगा, पुलिस ने रोका है", "problem": true, "eta": "2026-08-04T23:00:00+05:30"},
+    {"language": "devanagari", "text": "क्या आज शाम का स्लॉट मिलेगा?", "problem": false, "eta": null},
+    {"language": "devanagari", "text": "जामुन की डिलीवरी है", "problem": false, "eta": null}
+  ]
+}

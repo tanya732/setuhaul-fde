@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, time
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,8 @@ from .config import settings
 from .db import append_history, audit_tool, connect, load_history
 from .driver_recovery import ARRIVAL_QUESTION, search_driver_slots
 from .driver_times import CLOCK_PATTERN, clock_time
+from .language import (DEVANAGARI_PROBLEM, HINGLISH_PROBLEM, AnyOf, daypart, meridiem_for, normalise,
+                       with_local_line)
 from .scheduling import readable
 from .observability import event, span
 
@@ -48,16 +50,25 @@ How to work:
 - When asked about tomorrow, call find_feasible_slots. Use the returned searched_date
   and options. If the schedule is unverified, explain that the warehouse still needs
   to confirm capacity for that day.
+- Drivers may write in English, Hindi, Hinglish (Hindi in Roman letters) or another Indian language.
+  Understand them, and reply in the language and script the driver used, in short simple sentences.
+  Keep shipment IDs, dock codes, dates and times as digits (0-9) exactly as the tools return them.
+  Tool arguments, such as the summary in report_problem, are always written in English.
+- Words such as shaam (evening), subah (morning), dopahar (afternoon), raat (night), baje (o'clock) and
+  kal (tomorrow) tell you am or pm. If a time could still be morning or evening, ask the driver which
+  one, in their language, before you rely on it.
 """
 
 # Words that mean the driver is reporting a problem rather than just asking a question.
-CONCERN = re.compile(
+_ENGLISH_PROBLEM = re.compile(
     r"\b(late|delay\w*|break\s?down|broke\w*|tyre|tire|puncture\w*|accident|crash\w*|stuck|"
     r"traffic|jam|flood\w*|rain\w*|landslide|closed|closure|blocked|strike|police|sick|ill|"
     r"injur\w*|hurt|emergency|missed|repair\w*|engine|seiz\w*|mechanic|overheat\w*|brake\w*|clutch|won'?t make|can'?t make|cannot make|"
     r"(?:reefer|fridge|cooling|temperature)\s+(?:fail\w*|broke\w*|down|not working|alarm))\b",
     re.IGNORECASE,
 )
+# English, Hinglish and Devanagari: the offline chat opens a case for any of them.
+CONCERN = AnyOf(_ENGLISH_PROBLEM, HINGLISH_PROBLEM, DEVANAGARI_PROBLEM)
 
 
 def local_window(slot: dict) -> str:
@@ -239,6 +250,8 @@ def _slots_answer(shipment_id: str, result: dict) -> str:
 
 
 AFTER = re.compile(r"\bafter\s+" + CLOCK_PATTERN, re.IGNORECASE)
+# "7 baje ke baad", "शाम 7 बजे के बाद": the Hindi way to say "after 7"
+AFTER_HI = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*(?:\b(?:baje|bje)\b|बजे)?\s*(?:\bke\s+baad\b|के\s+बाद)", re.IGNORECASE)
 WINDOW_LABEL = re.compile(
     r"\b(?P<day>\d{1,2} [a-z]{3}),\s*(?P<start>\d{2}:\d{2})\s*[-–—]\s*"
     r"(?P<end>\d{2}:\d{2})(?:\s+IST)?\s*[·,]?\s*Dock\s+(?P<dock>[a-z0-9]+)\b", re.IGNORECASE,
@@ -262,15 +275,24 @@ def _window_status_answer(result: dict) -> str:
 
 def earliest_from(message: str, eta: str | None) -> datetime | None:
     """'anything after 7' -> the first 7 o'clock at or after the truck's ETA (07:00 or 19:00)."""
-    match = AFTER.search(message)
+    message = normalise(message)
+    match = AFTER.search(message) or AFTER_HI.search(message)
     if not match or not eta:
         return None
-    clock = clock_time(match, allow_hour_only=True)
+    clock = clock_time(match, allow_hour_only=True) if match.re is AFTER else None
+    has_minute, has_meridiem = bool(match.group(2) or match.re is AFTER and match["minute"]), match.re is AFTER and bool(match["meridiem"])
+    if match.re is AFTER_HI:
+        hour, minute = int(match.group(1)), int(match.group(2) or 0)
+        half = meridiem_for(daypart(message), hour)
+        has_minute, has_meridiem = bool(match.group(2)), half is not None
+        if hour <= 23 and minute <= 59:
+            hour = hour % 12 + (12 if half == "pm" else 0) if half else hour
+            clock = time(hour, minute)
     if clock is None:
         return None
     arrival = datetime.fromisoformat(eta).astimezone(IST)
     wanted = datetime.combine(arrival.date(), clock, IST)
-    if not match["minute"] and not match["meridiem"] and clock.hour < 12 and wanted < arrival:
+    if not has_minute and not has_meridiem and clock.hour < 12 and wanted < arrival:
         wanted = wanted.replace(hour=clock.hour + 12)
     return wanted
 
@@ -359,7 +381,7 @@ def deterministic_turn(message: str, session_id: str, request_id: str, principal
                                          earliest.isoformat() if earliest else None))
             parts.append(_slots_answer(shipment, result))
             if result.get("needs_arrival"):
-                parts.append(ARRIVAL_QUESTION)
+                parts.append(with_local_line(ARRIVAL_QUESTION, "arrival", message))
             answer = "\n\n".join(parts)
     append_history(session_id, "ai", answer)
     return {"answer": answer, "steps": steps, "trace_id": trace_id, "shipment_id": shipment,

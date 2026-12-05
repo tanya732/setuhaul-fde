@@ -164,10 +164,31 @@ On an open case, **Ask copilot** reads the case and suggests the next steps, for
 
 - **Code proposes, you approve.** The steps (update ETA, request capacity, book, apply a plan, message the driver, hand off) are built by the same rule engine as the rest of the app. Each is a ready-made call to an existing endpoint, which checks everything again when you click. Asking changes nothing.
 - **In `llm` mode** the model makes one call with the facts already loaded. It can reorder the steps, write the brief and a one-line reason for each, polish the reply draft, and read an ETA from the driver's words. It has no tools and cannot add a step, slot, dock or time. Reply drafts may only use times that appear in the facts. An ETA it reads is shown as "AI read", capped at medium confidence, and must be a valid time within 72 hours of the ETA on file. Driver messages are passed as untrusted text.
+- **Times are never guessed between am and pm.** "7:30 pm", "7pm" and "7:30 in the evening" are read as written; "19:30" and "07:30" are 24-hour. A bare "7:30" is accepted only if one reading is within 3 hours of the ETA on file (and agrees with any delay the driver also gave); otherwise the copilot drafts a question, *"do you mean 7:30 am (05 Aug, 07:30) or 7:30 pm (04 Aug, 19:30)? Please reply am or pm."*, and saves nothing until the driver answers. Every time in a step title shows both forms, for example `06:00–07:00 (6:00–7:00 am)`.
 - **Without a key, or if the model fails,** the same rules write the brief and order the steps, and the panel says so.
 - Each request is recorded as `COPILOT_SUGGESTED` in the case timeline.
 
 To try it with a real model, set `SETUHAUL_AGENT_MODE=llm` and `OPEN_ROUTER_API_KEY` in `.env`, restart the API, and click **Ask copilot**.
+
+### Languages: Hindi, Hinglish and Devanagari
+
+Drivers can write in English, Hindi in Roman letters ("Main 2 ghante late hoon, gaadi kharab ho gayi") or Devanagari ("रास्ता बंद है, 6 घंटे देर होगी").
+
+- **Offline rules** (`backend/language.py`, shared by the chat and the copilot) recognise problem words (*der, kharab, jaam, baarish, देर, खराब, जाम, बारिश*…), delays (*2 ghante, dedh ghanta, aadha ghanta, 6 घंटे, डेढ़ घंटा*), clock times (*shaam 7 baje, saade saat baje, साढ़े सात बजे, सुबह ७ बजे, kal subah*) and Devanagari digits. Words that only look alike are not matched (शामिल, कलकत्ता, जामुन).
+- **Am or pm is never guessed.** *shaam, subah, dopahar, raat* settle it; a bare "3:15 baje" makes the copilot draft the question in English plus the driver's own language, and a one-word reply ("shaam", "pm") settles it.
+- **"7 baje ke baad" or "after 7:30" is a slot preference, not an arrival time,** so it is never saved as an ETA.
+- **Automatic saves stay strict.** When a driver replies "Earliest arrival 7:15 pm", the chat can save the ETA by itself; that path accepts only that exact form (plus Devanagari digits). The flexible Hinglish reading feeds only the copilot, where a coordinator sees the dated result and clicks to save.
+- **In `llm` mode** the prompt asks the model to reply in the driver's language and script, keep times and IDs as digits, and write tool arguments and case summaries in English. The copilot shows the coordinator an **AI translation** of the driver's latest message, labelled as such; it is never used to act.
+- **Not covered by the rules:** Punjabi, Gujarati, Tamil and other scripts. They need `llm` mode, and their quality depends on the model.
+
+Check it on your own model and wording:
+
+```bash
+python -m scripts.language_eval            # the offline rules
+python -m scripts.language_eval --llm      # your live model (needs OPEN_ROUTER_API_KEY in .env)
+```
+
+It sends the 29 messages in `tests/data/language_cases.json` through the real chat and copilot on a fresh copy of the data, and prints a pass or fail table per language. Add your drivers' real phrases to that file.
 
 ### Suggest a plan
 

@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # works with `stre
 
 import streamlit as st
 
+from frontend import theme
 from frontend.api import RequestError, request
 from frontend.sign_in import show_sign_in
 
@@ -47,6 +48,7 @@ from frontend.theme import REFRESH
 @st.fragment(run_every=REFRESH)
 def watch_driver():
     """Show coordinator replies, offers and booking changes without a manual refresh."""
+    during_click = theme.during_page_run()   # a rerun now would swallow the click being handled
     try:
         signature = (len(request("GET", "/driver/conversation")),
                      tuple(item["offer_id"] for item in request("GET", "/driver/offers")))
@@ -54,12 +56,13 @@ def watch_driver():
         return
     previous = state.get("driver_signature")
     state.driver_signature = signature
-    if previous is not None and previous != signature:
+    if not during_click and previous is not None and previous != signature:
         state.driver_toast = ("Operations is holding a slot for you" if len(signature[1]) > len(previous[1])
                               else "New update from operations")
         st.rerun()
 
 
+theme.mark_page_run()
 watch_driver()
 if toast := state.pop("driver_toast", None):
     st.toast(toast)

@@ -26,26 +26,29 @@ from .config import settings
 from .coordinator_tools import dock_board
 from .db import connect, write_transaction
 from .driver_times import (
-    CLOCK, CLAUSES, WINDOW_REQUEST, SlotPreference, arrival_evidence, clock_time, declared_arrival, latest_slot_preference,
+    CLOCK, CLAUSES, WINDOW_REQUEST, SlotPreference, arrival_evidence, clock_time, declared_arrival,
+    latest_slot_preference, slot_preference,
 )
 from .observability import event
 from .plan_engine import load_truck, options_for, window
+from .language import (BAJE, PREFERENCE_AFTER, TOMORROW, daypart, find_duration, fraction_time, language_of,
+                       meridiem_for, mentions, normalise, with_local_line)
 from .scheduling import DOCK_FIT_REASONS, SchedulingSnapshot, aware, rank_slots, readable, rules_on
 from .warehouse import MAX_SLOT, capacity_window_reasons, first_capacity_window
 
 
 router = APIRouter()
 
-NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
-                "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12}
-AMOUNT = "|".join(sorted(NUMBER_WORDS, key=len, reverse=True))
-DURATION = re.compile(rf"\b(\d+(?:\.\d+)?|{AMOUNT})\s*(hours?|hrs?|h|minutes?|mins?|min|days?)\b", re.IGNORECASE)
-HALF_HOUR = re.compile(r"\bhalf\s+(?:an?\s+)?hour\b", re.IGNORECASE)
-DELAY = re.compile(r"\b(?:late|behind|delayed)\b", re.IGNORECASE)
-CAUSES = (("BREAKDOWN", r"tyre|tire|puncture|breakdown|broke|engine|repair"),
-          ("WEATHER", r"rain|flood|storm|landslide|fog"),
-          ("ROUTE_ISSUE", r"road|tree|blocked|closure|closed|accident|diversion|police"),
-          ("TRAFFIC", r"traffic|jam|queue"))
+NOT_A_SLOT = r"(?!\s*(?:slot|appointment|booking|window|dock))"   # "my 09:00 slot" isn't an arrival time
+MERIDIEM = re.compile(r"\b(\d{1,2})(?:[:.]([0-5]\d))?\s*([ap])\.?\s?m\b\.?" + NOT_A_SLOT, re.IGNORECASE)   # 7 pm, 7:30pm
+COLON = re.compile(r"\b(\d{1,2}):([0-5]\d)\b" + NOT_A_SLOT)            # 19:30, 07:30, or a bare 7:30
+AMPM_WORD = re.compile(r"(?<![a-z])([ap])\.?\s?m\b\.?", re.IGNORECASE)
+CAUSES = (("BREAKDOWN", r"tyre|tire|puncture|breakdown|broke|engine|repair|kharab|kharaab|phat gay|टायर|पंक्चर|पंचर|खराब|इंजन|ब्रेक|फट"),
+          ("WEATHER", r"rain|flood|storm|landslide|fog|baarish|barish|baadh|toofan|kohra|बारिश|बाढ़|तूफान|कोहरा"),
+          ("ROUTE_ISSUE", r"road|tree|blocked|closure|closed|accident|diversion|police|rasta|raasta|sadak|hadsa|takkar|"
+                          r"रास्ता|सड़क|दुर्घटना|टक्कर|एक्सीडेंट|पुलिस"),
+          ("TRAFFIC", r"traffic|jam|queue|jaam|जाम|ट्रैफिक"))
+NOT_ARRIVAL_AFTER = re.compile(r"\s*(?:ka|ki|ke|का|की|के)?\s*(?:slot|appointment|booking|dock|window|स्लॉट|अपॉइंटमेंट)", re.IGNORECASE)
 MAX_BRIEF, MAX_REASON = 700, 260
 ETA_WINDOW = (timedelta(hours=-2), timedelta(hours=72))
 
@@ -53,42 +56,159 @@ ETA_WINDOW = (timedelta(hours=-2), timedelta(hours=72))
 # ---------------------------------------------------------------- reading the driver's words
 
 def cause_of(text: str) -> str:
+    text = normalise(text)
     return next((code for code, pattern in CAUSES if re.search(pattern, text, re.IGNORECASE)), "OTHER")
 
 
-def parse_eta(text: str, eta_on_file: datetime) -> tuple[datetime, str] | None:
-    """Read an arrival statement or a reported delay relative to the ETA on file."""
-    eta = declared_arrival(text, eta_on_file, earlier_tolerance=timedelta(hours=1))
-    if eta is not None:
-        return eta, f"an arrival time of {eta:%H:%M}"
+def to_24h(hour12: int, meridiem: str) -> int:
+    return hour12 % 12 + (12 if meridiem == "pm" else 0)
+
+
+def daypart_meridiem(text: str, hour12: int) -> str | None:
+    return meridiem_for(daypart(text), hour12)
+
+
+def meridiem_answer(text: str) -> str | None:
+    """A short reply such as "pm", "shaam" or "in the evening" that answers an am/pm question.
+
+    Returns "am", "pm" or "night" (night needs the hour of the time it refers to).
+    """
+    text = normalise(text)
+    if re.search(r"\d", text) or len(text.split()) > 6:
+        return None
+    said = {("pm" if m.group(1).lower() == "p" else "am") for m in AMPM_WORD.finditer(text)}
+    part = daypart(text)
+    if part:
+        said.add({"morning": "am", "afternoon": "pm", "evening": "pm", "night": "night"}[part])
+    return said.pop() if len(said) == 1 else None
+
+
+def occurrence(on_file: datetime, hour: int, minute: int, tomorrow: bool = False) -> datetime:
+    """The first time with this clock reading that is not clearly before the ETA on file."""
+    base = on_file.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    for days in range(1 if tomorrow else -1, 4):
+        candidate = base + timedelta(days=days)
+        if candidate >= (on_file.replace(hour=0, minute=0) + timedelta(days=1) if tomorrow
+                         else on_file - timedelta(hours=1)):
+            return candidate
+    return base
+
+
+def delay_in(text: str, on_file: datetime) -> tuple[datetime, str] | None:
     for clause in CLAUSES.split(text):
-        if not DELAY.search(clause) or WINDOW_REQUEST.search(clause):
-            continue
-        if HALF_HOUR.search(clause):
-            return eta_on_file + timedelta(minutes=30), "a delay of half an hour"
-        match = DURATION.search(clause)
-        if match:
-            raw, unit = match.group(1).lower(), match.group(2).lower()
-            amount = float(NUMBER_WORDS.get(raw, raw))
-            delta = (timedelta(days=amount) if unit.startswith("d") else
-                     timedelta(hours=amount) if unit.startswith("h") else timedelta(minutes=amount))
-            return eta_on_file + delta, f"a delay of {match.group(0)}"
+        found = None if WINDOW_REQUEST.search(clause) else find_duration(clause)   # "a slot in 2 hours" isn't a delay
+        if found:
+            return on_file + found[0], f"a delay of {found[1]}"
     return None
+
+
+class Reading:
+    """What a driver's message says about arrival: a time we're sure of, or a question to ask."""
+
+    def __init__(self, eta=None, basis="", ask=None, shown=""):
+        self.eta, self.basis, self.ask, self.shown = eta, basis, ask, shown   # ask = (am reading, pm reading)
+
+
+def bare_time(text: str):
+    """A clock reading with no am/pm: (hour, minute, shown, 24-hour?) from "7:30", "7 baje" or "saade saat baje"."""
+    colon = next(iter(mentions(text, COLON)), None)
+    if colon:
+        digits = colon.group(1)
+        return int(digits), int(colon.group(2)), colon.group(0), len(digits) == 2 and digits.startswith("0")
+    fraction = fraction_time(text)
+    if fraction and not PREFERENCE_AFTER.match(text, text.find(fraction[2]) + len(fraction[2])):
+        return fraction[0], fraction[1], f"{fraction[0]}:{fraction[1]:02d}", False
+    for baje in mentions(text, BAJE):
+        if NOT_ARRIVAL_AFTER.match(text, baje.end()):          # "10 baje ka slot" is the booking, not the arrival
+            continue
+        digits = baje.group(1)
+        return int(digits), int(baje.group(2) or 0), f"{int(digits)}:{int(baje.group(2) or 0):02d}", \
+            len(digits) == 2 and digits.startswith("0")
+    return None
+
+
+def read_eta(text: str, on_file: datetime, hint: str | None = None) -> Reading | None:
+    """Read an arrival time from a driver's message. Never guesses between am and pm.
+
+    Understands English, Hinglish and Devanagari: "7:30 pm", "shaam ko 7 baje", "साढ़े सात बजे", "2 ghante".
+    """
+    text = normalise(text)
+    # A clause that asks for a receiving window ("I'd like 8 pm", "any slot after 7") is not an arrival.
+    text = ", ".join(c for c in CLAUSES.split(text) if not WINDOW_REQUEST.search(c))
+    tomorrow = bool(TOMORROW.search(text))
+    said = next((m for m in mentions(text, MERIDIEM) if 1 <= int(m.group(1)) <= 12), None)
+    if said:                                                       # "7:30 pm": the driver told us
+        hour12, minute = int(said.group(1)), int(said.group(2) or 0)
+        meridiem = "pm" if said.group(3).lower() == "p" else "am"
+        return Reading(occurrence(on_file, to_24h(hour12, meridiem), minute, tomorrow),
+                       f"a clock time ({said.group(0).strip()})")
+    clock = bare_time(text)
+    if clock:
+        hour, minute, shown, leading_zero = clock
+        if hour == 0 or hour >= 13 or leading_zero:                                   # 24-hour: 19:30, 00:30, 07:30
+            return Reading(occurrence(on_file, hour % 24, minute, tomorrow), f"a clock time ({shown})")
+        part = meridiem_for(daypart(text), hour)                                        # "7:30 in the evening", "shaam ko"
+        meridiem = part or (meridiem_for("night", hour) if hint == "night" else hint)   # ...or the driver's reply
+        if meridiem:
+            return Reading(occurrence(on_file, to_24h(hour, meridiem), minute, tomorrow),
+                           f"a clock time ({shown} {meridiem})")
+        am, pm = (occurrence(on_file, to_24h(hour, m), minute, tomorrow) for m in ("am", "pm"))
+        delay = delay_in(text, on_file)
+        if delay:                                         # "6 hours late, reach 7:30": the two must agree
+            closest = min((am, pm), key=lambda d: abs(d - delay[0]))
+            if abs(closest - delay[0]) <= timedelta(hours=1, minutes=30):
+                return Reading(closest, f"a clock time ({shown}) that matches {delay[1]}")
+            return Reading(ask=(am, pm), shown=shown)     # they disagree: only the driver can say
+        near = sorted((d for d in (am, pm) if abs(d - on_file) <= timedelta(hours=3)), key=lambda d: abs(d - on_file))
+        if len(near) == 1:                                # e.g. 11:20 when the ETA on file is 11:00
+            other = pm if near[0] == am else am
+            return Reading(near[0], f"a clock time ({shown}). It was read as {near[0]:%H:%M} because the "
+                                    f"other reading, {other:%d %b, %H:%M}, is much further from the ETA on file; "
+                                    "check with the driver if unsure")
+        return Reading(ask=(am, pm), shown=shown)
+    delay = delay_in(text, on_file)
+    if delay:
+        return Reading(delay[0], delay[1])
+    declared = declared_arrival(text, on_file, earlier_tolerance=timedelta(hours=1))   # e.g. "ETA 2026-08-05 07:00"
+    return Reading(declared, f"an arrival time of {declared:%H:%M}") if declared else None
+
+
+def parse_eta(text: str, eta_on_file: datetime) -> tuple[datetime, str] | None:
+    """The time a message states, or None when it states none or leaves am/pm unclear."""
+    reading = read_eta(text, eta_on_file)
+    return (reading.eta, reading.basis) if reading and reading.eta else None
+
+
+def clock12(moment: datetime) -> str:
+    return f"{moment.hour % 12 or 12}:{moment:%M} {'am' if moment.hour < 12 else 'pm'}"
+
+
+def annotate(text: str) -> str:
+    """Show every 24-hour time with its 12-hour form too, so nobody has to translate in their head."""
+    def one(match: re.Match) -> str:
+        first = clock12(datetime(2000, 1, 1, int(match.group(1)), int(match.group(2))))
+        if match.group(3) is None:
+            return f"{match.group(0)} ({first})"
+        second = clock12(datetime(2000, 1, 1, int(match.group(3)), int(match.group(4))))
+        shared = first.split()[1] == second.split()[1]
+        return f"{match.group(0)} ({first.split()[0] if shared else first}–{second})"
+    return re.sub(r"\b([01]\d|2[0-3]):([0-5]\d)(?:–([01]\d|2[0-3]):([0-5]\d))?(?!\s*[ap]m)", one, text)
 
 
 # ---------------------------------------------------------------- candidate steps
 
 def action(kind: str, title: str, why: str, call: dict | None, *, editable: str | None = None, **extra) -> dict:
     digest = sha1(json.dumps([kind, title, call], sort_keys=True, default=str).encode()).hexdigest()[:8]
+    title = annotate(title)
     return {"id": f"{kind}-{digest}", "kind": kind, "title": title, "why": why, "call": call,
             "editable": editable, "ai_proposed": False, **extra}
 
 
 def reply_draft(state: str, detail: str = "") -> str:
     return {
-        "eta": f"Thanks for the update. I'm noting your arrival as {detail}. I'll come back shortly with options.",
+        "eta": f"Thanks for the update. I'm noting your arrival as {annotate(detail)}. I'll come back shortly with options.",
         "planner": "We've asked the warehouse for an extra slot for you. I'll update you as soon as they answer.",
-        "options": f"We can offer you {detail}. I'll confirm it with you in a moment.",
+        "options": f"We can offer you {annotate(detail)}. I'll confirm it with you in a moment.",
         "working": "I'm working on a new slot for you and will update you again soon. Your current booking stays in place until then.",
     }[state]
 
@@ -203,20 +323,52 @@ def build(db, case: dict, principal, now: datetime) -> dict:
     actions, notes = [], []
 
     # 1. A new ETA the driver has given us that isn't on file yet.
-    proposed = None
+    proposed, ask_about, said = None, None, ""
     arrived = bool(truck.snapshot.shipment.get("gate_in_ts"))   # already here: nothing to re-estimate
     if eta_on_file and not arrived:
         last_eta_update = aware(eta_events[-1]) if eta_events else None
+        local_eta, hint = eta_on_file.astimezone(tz), None
         for message in reversed(driver_says):
             if last_eta_update and aware(message["created_at"]) <= last_eta_update:
                 break
-            said = message["message"]
-            proposed = parse_eta(said, eta_on_file)
-            facts["arrival_statement"] = arrival_evidence(said)
-            if proposed or facts["arrival_statement"]:
+            text = message["message"]
+            answer = meridiem_answer(text)
+            if answer:                  # a reply such as "pm" belongs to an earlier, unclear time
+                hint = hint or answer
+                continue
+            # "8:30 pm today" asks for a receiving window; it says nothing about when the truck arrives.
+            reading = None if slot_preference(text, local_eta, eta_on_file) else read_eta(text, local_eta, hint)
+            facts["arrival_statement"] = arrival_evidence(text) or (
+                normalise(text) if reading and language_of(text) != "english" else None)
+            if reading and reading.ask:
+                ask_about, said = reading, message
+                break
+            if reading and reading.eta:
+                proposed, said = (reading.eta, reading.basis), text
+                break
+            if facts["arrival_statement"]:      # an arrival statement the rules can't read: the model may
                 break
     if proposed and proposed[0] == eta_on_file and ship["eta_confidence"] in {"HIGH", "MEDIUM"}:
         proposed = None
+    if ask_about:
+        am, pm = ask_about.ask
+        shown = ask_about.shown
+        asked = any(m["author_type"] == "coordinator" and m["created_at"] > said["created_at"] for m in messages)
+        question = with_local_line(
+            f"Just to be sure about the time: do you mean {shown} am ({am:%d %b, %H:%M}) or {shown} pm "
+            f"({pm:%d %b, %H:%M})? Please reply am or pm.", "ampm", said["message"],
+            shown=shown, am=f"{am:%d %b, %H:%M}", pm=f"{pm:%d %b, %H:%M}")
+        if not asked:
+            actions.append(action(
+                "message_driver", "Confirm the time with the driver: am or pm?",
+                f"“{shown}” could be morning or evening and the two readings are 12 hours apart, so nothing "
+                "is saved until the driver says which.",
+                {"method": "POST", "path": f"/cases/{case_id}/messages", "body": {"message": question}},
+                editable="message"))
+        notes.append("Waiting for the driver to say am or pm." if asked else
+                     "The time isn't clear (am or pm). Ask the driver, then ask the copilot again.")
+        return {"facts": facts, "actions": actions, "notes": notes, "contacts": board["contacts"],
+                "truck": truck, "board": board, "ambiguous": True}
     if proposed:
         eta, basis = proposed
         actions.append(action(
@@ -377,11 +529,19 @@ Reply with ONE JSON object and nothing else:
  "ranked": ["<action id>", ...],            // best first, only ids from CANDIDATE_ACTIONS
  "reasons": {"<action id>": "<one short sentence>"},
  "reply": "<=40 words, a friendly message to the driver, only for the action whose kind is message_driver, or null",
+ "translation": "<=60 words: what the driver's latest message says, in English, or null if it is already English",
  "eta": null or {"iso": "<ISO-8601 time with timezone offset>", "basis": "<short>"}}
 Rules: never invent a slot, dock, time or shipment; use only times that appear in the input; "eta" only
 when FACTS.arrival_statement gives a new arrival time that the candidates don't already contain.
 FACTS.requested_slot is a preferred appointment time. It cannot be used as an ETA.
-An alternative window is tentative until the driver accepts it and capacity is confirmed."""
+An alternative window is tentative until the driver accepts it and capacity is confirmed.
+If a clock time could be am or pm, never choose for the driver: leave "eta" null.
+Languages: drivers may write English, Hindi, Hinglish (Hindi in Roman letters) or another Indian language.
+Understand them. Write "brief", "reasons" and "translation" in English for the coordinator. Write "reply" in
+the language and script the driver used, short and simple, with times and dates as digits (0-9). Never
+translate or change shipment IDs, dock codes, dates or times. Words such as shaam (evening), subah (morning),
+dopahar (afternoon), raat (night), baje (o'clock) and kal (tomorrow) matter for am/pm: use them, and if the
+time is still unclear leave "eta" null."""
 
 
 def strip_json(text: str) -> dict:
@@ -436,9 +596,13 @@ def apply_model(built: dict, said: dict, payload: str) -> None:
                 by_id[i]["ai_reason"] = text.strip()[:MAX_REASON]
         reply = said.get("reply")
         drafts = [a for a in built["actions"] if a["kind"] == "message_driver"]
-        if isinstance(reply, str) and drafts and reply.strip() and clock_tokens(reply) <= clock_tokens(payload):
+        if isinstance(reply, str) and drafts and reply.strip() and clock_tokens(normalise(reply)) <= clock_tokens(payload):
+            reply = normalise(reply)          # times as 0-9 digits, whatever script the model used
             drafts[0]["call"]["body"]["message"] = reply.strip()[:400]
             drafts[0]["ai_proposed"] = True
+    translation = said.get("translation")
+    if isinstance(translation, str) and translation.strip():
+        built["translation"] = translation.strip()[:400]      # shown to the coordinator; never used to act
     proposal = said.get("eta")
     statement = facts["arrival_statement"]
     if statement and isinstance(proposal, dict) and isinstance(proposal.get("iso"), str):
@@ -451,7 +615,8 @@ def apply_model(built: dict, said: dict, payload: str) -> None:
         has_eta_step = any(a["kind"] == "update_eta" for a in built["actions"])
         eta_already_saved = eta == base and facts["eta_confidence"] in {"HIGH", "MEDIUM"}
         local_eta = eta.astimezone(ZoneInfo(built["truck"].tz))
-        if (low <= eta - base <= high and not has_eta_step and not eta_already_saved
+        unclear = built.get("ambiguous")      # am/pm not settled: only the driver can settle it
+        if (low <= eta - base <= high and not has_eta_step and not eta_already_saved and not unclear
                 and stated_clock(local_eta, statement)):
             basis = str(proposal.get("basis", "the driver's messages"))[:160]
             ship_id = facts["shipment"]
@@ -491,5 +656,6 @@ def copilot(case_id: str, principal: PrincipalDep):
         audit(db, case["facility_id"], principal.subject, "COPILOT_SUGGESTED", case_id,
               {"mode": mode, "actions": [a["kind"] for a in actions]}, now.isoformat())
     return {"case_id": case_id, "mode": mode, "note": note, "brief": brief, "facts": built["facts"],
+            "translation": built.get("translation"),
             "actions": actions, "notes": built["notes"], "contacts": built["contacts"],
             "generated_at": now.isoformat()}

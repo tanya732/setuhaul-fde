@@ -253,6 +253,9 @@ def show_copilot(case_id, claimed, last_driver_at):
              + f' <span class="sh-muted">{escape(result["brief"])}</span>')
         if result["mode"] == "ai" and not result.get("facts", {}).get("requested_slot"):
             st.caption("The AI wrote the summary and ordered the steps. The steps and their times come from the rules.")
+        if result.get("translation"):
+            st.caption(f'AI translation of the driver\'s latest message (check the original in Conversation): '
+                       f'“{result["translation"]}”')
         for line in [result.get("note"), *result["notes"]]:
             if line:
                 st.caption(line)
@@ -581,6 +584,7 @@ html(f'<div class="sh-bar"><b>Operations · {escape(account["facility_id"])}</b>
 @st.fragment(run_every=theme.REFRESH)
 def watch_inbox():
     """Refresh by itself when something changes: a driver message, a planner answer, a new case."""
+    during_click = theme.during_page_run()   # a rerun now would swallow the click being handled
     try:
         queue = request("GET", "/operations/queue")
     except RequestError:
@@ -589,7 +593,7 @@ def watch_inbox():
                               item["pending_proposal_id"], item.get("last_driver_message_at")) for item in queue))
     previous = state.get("inbox_signature")
     state.inbox_signature = signature
-    if previous is None or previous == signature:
+    if during_click or previous is None or previous == signature:
         return
     before = {entry[0]: entry for entry in previous}
     for case_id, shipment_id, planner, proposal, message_at in signature:
@@ -605,6 +609,7 @@ def watch_inbox():
 
 if toast := state.pop("toast", None):
     st.toast(toast)
+theme.mark_page_run()
 watch_inbox()
 if note := state.pop("flash", None):
     getattr(st, note[0])(note[1])

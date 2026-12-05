@@ -133,6 +133,7 @@ def show_closures(facility_id):
 
 @st.fragment(run_every=theme.REFRESH)
 def watch_requests():
+    during_click = theme.during_page_run()   # a rerun now would swallow the click being handled
     try:
         pending = tuple(item["request_id"] for item in
                         request("GET", "/warehouse/capacity-requests", params={"status": "PENDING"}))
@@ -140,7 +141,7 @@ def watch_requests():
         return
     previous = st.session_state.get("planner_signature")
     st.session_state.planner_signature = pending
-    if previous is not None and previous != pending:
+    if not during_click and previous is not None and previous != pending:
         if set(pending) - set(previous):
             st.session_state.planner_toast = "New capacity request"
         st.rerun()
@@ -150,6 +151,7 @@ def show_planner(account):
     facility_id = account["facility_id"]
     html(f'<div class="sh-bar"><b>Warehouse · {escape(facility_id)}</b>'
          f'<span class="sh-muted">Signed in as {escape(account["subject"])}</span></div>')
+    theme.mark_page_run()
     watch_requests()
     if toast := st.session_state.pop("planner_toast", None):
         st.toast(toast)
